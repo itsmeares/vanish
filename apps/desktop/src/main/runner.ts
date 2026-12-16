@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { PLATFORMS, type Kind } from "../shared/platforms";
+import { hasText, PLATFORMS, type Kind } from "../shared/platforms";
 import { replacementText } from "../shared/replacement";
 import {
   canOverwrite,
@@ -110,6 +110,16 @@ export const createRunner = ({
           db.finishItem(runId, itemId, null);
           continue;
         }
+        if (
+          run.mode === "overwrite" &&
+          hasText(item.kind) &&
+          !canOverwrite(item)
+        ) {
+          // It had text when the list was confirmed. Deleting it instead is
+          // not what the person agreed to.
+          db.finishItem(runId, itemId, "It has no text to overwrite.");
+          continue;
+        }
         const { text, randomWords } = db.settings();
         const action = actionFor(item, run.mode, () =>
           replacementText({ text, randomWords }),
@@ -134,6 +144,7 @@ export const createRunner = ({
           if (error instanceof Skipped) {
             db.finishItem(runId, itemId, error.message);
             onChange(run);
+            breaks = 0;
             await sleep(pace);
             continue;
           }

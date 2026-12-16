@@ -32,6 +32,7 @@ const profile = (body: string, context = "owner") =>
 
 const connection = (pages: Record<string, string>): Connection => ({
   user: "sunny_meadow",
+  sameSignIn: async () => true,
   read: async (path) => {
     const page = pages[path.split("?screen")[0]];
     if (page === undefined) throw new Error(`Unexpected ${path}`);

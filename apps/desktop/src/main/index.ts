@@ -29,7 +29,13 @@ import { readExport as readRedditExport } from "./reddit/export";
 import { scan as scanReddit } from "./reddit/lists";
 import { remove as removeFromReddit } from "./reddit/remove";
 import { createRecorder } from "./recorder";
-import { createRunner, matching, SlowDown, type Action } from "./runner";
+import {
+  createRunner,
+  matching,
+  Skipped,
+  SlowDown,
+  type Action,
+} from "./runner";
 import { startUpdates } from "./updates";
 import {
   closeWorker,
@@ -116,6 +122,7 @@ void app.whenReady().then(() => {
 
   const connections = new Map<number, Promise<Connection>>();
   const idle = new Map<number, NodeJS.Timeout>();
+  const busy = new Map<number, number>();
   const disconnect = (accountId: number) => {
     clearTimeout(idle.get(accountId));
     idle.delete(accountId);
@@ -145,27 +152,35 @@ void app.whenReady().then(() => {
     return connection;
   };
 
-  /** Runs work on the account's hidden page. Any error but a break closes it, so the next try starts fresh. */
+  /** Runs work on the account's hidden page. An error Vanish does not know closes it, so the next try starts fresh. */
   const withConnection = async <T>(
     accountId: number,
     work: (connection: Connection) => Promise<T>,
   ) => {
     clearTimeout(idle.get(accountId));
-    const connecting = connections.get(accountId) ?? connect(accountId);
-    connections.set(accountId, connecting);
-    const keepOpen = () =>
-      idle.set(
-        accountId,
-        setTimeout(() => disconnect(accountId), IDLE_MS),
-      );
+    busy.set(accountId, (busy.get(accountId) ?? 0) + 1);
     try {
-      const result = await work(await connecting);
-      keepOpen();
-      return result;
+      const open = await connections.get(accountId)?.catch(() => null);
+      // Both windows of an account share one sign-in. If it changed, connecting
+      // again checks whose it is, so nothing is changed on another account.
+      if (open && !(await open.sameSignIn())) disconnect(accountId);
+      const connecting = connections.get(accountId) ?? connect(accountId);
+      connections.set(accountId, connecting);
+      return await work(await connecting);
     } catch (error) {
-      if (error instanceof SlowDown) keepOpen();
-      else disconnect(accountId);
+      if (!(error instanceof SlowDown || error instanceof Skipped))
+        disconnect(accountId);
       throw error;
+    } finally {
+      const left = (busy.get(accountId) ?? 1) - 1;
+      busy.set(accountId, left);
+      if (left === 0) {
+        clearTimeout(idle.get(accountId));
+        idle.set(
+          accountId,
+          setTimeout(() => disconnect(accountId), IDLE_MS),
+        );
+      }
     }
   };
 
@@ -255,7 +270,7 @@ void app.whenReady().then(() => {
     openBrowser: async (accountId, url) => browse(accountId, url),
     readExport: async (accountId) => {
       if (!window) return null;
-      const { platform, name } = account(accountId);
+      const { platform } = account(accountId);
       const { canceled, filePaths } = await dialog.showOpenDialog(window, {
         title: `Read a ${platform.name} data export`,
         filters: [
@@ -265,6 +280,10 @@ void app.whenReady().then(() => {
       });
       if (canceled || filePaths.length === 0) return null;
       const read = SITES[platform.id].readExport(await readFile(filePaths[0]));
+      if (db.activeRuns().some((run) => run.accountId === accountId))
+        throw new Error("Finish or stop this account's cleanup first.");
+      // Read after the file picker: a scan may have named the account meanwhile.
+      const { name } = account(accountId);
       const owner = read.account && `${platform.userPrefix}${read.account}`;
       // An account is named after its owner once Vanish knows it, so an export
       // from someone else cannot fill it.

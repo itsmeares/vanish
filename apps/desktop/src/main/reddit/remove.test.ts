@@ -32,6 +32,7 @@ const run = async (
   const connection = await createConnection({
     release: "1",
     csrfToken: async () => "token",
+    signIn: async () => "session",
     send: async ({ path, method, body }) => {
       if (method === "GET")
         return { status: 200, text: path.startsWith("/r/") ? page : CHAT };
@@ -219,7 +220,12 @@ describe("Reddit removal", () => {
         refuse("UpdateComment"),
         tree,
       ),
-    ).rejects.toThrow("Already gone");
+    ).rejects.toThrow("no longer shows");
+
+    // Not shown is no proof of a delete, so it is not counted as one.
+    await expect(
+      run("comments", "t1_a", DELETE, refuse("DeleteComment"), tree),
+    ).rejects.toBeInstanceOf(Skipped);
   });
 
   it("leaves an item behind an age check and says why", async () => {

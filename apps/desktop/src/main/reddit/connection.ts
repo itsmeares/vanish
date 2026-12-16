@@ -16,6 +16,8 @@ export type Response = { status: number; text: string };
 /** One signed-in Reddit page that requests are sent from. */
 export type Connection = {
   user: string;
+  /** False once someone signed in again, maybe as another person. */
+  sameSignIn: () => Promise<boolean>;
   /** Reads a page or a part of one. */
   read: (path: string, part: "page" | "partial") => Promise<string>;
   /** Makes one change and returns only once Reddit confirmed it. */
@@ -85,10 +87,13 @@ const confirmed = (operation: string, text: string) => {
 export const createConnection = async ({
   send,
   csrfToken,
+  signIn,
   release,
 }: {
   send: (request: Request) => Promise<Response>;
   csrfToken: () => Promise<string | undefined>;
+  /** A value that changes with every sign-in. */
+  signIn: () => Promise<string | undefined>;
   release: string;
 }): Promise<Connection> => {
   const read: Connection["read"] = async (path, part) => {
@@ -108,6 +113,7 @@ export const createConnection = async ({
     return text;
   };
 
+  const signedIn = await signIn();
   const chat = await read("/svc/shreddit/reddit-chat", "partial");
   const user = /<rs-current-user\b[^>]*\sdisplay-name="([\w-]+)"/.exec(
     chat,
@@ -123,6 +129,7 @@ export const createConnection = async ({
 
   return {
     user,
+    sameSignIn: async () => (await signIn()) === signedIn,
     read,
     editPost: async (id, richText) => {
       const { status, text } = await send({
@@ -205,11 +212,12 @@ export const connectPage = async (contents: WebContents, session: Session) => {
   if (!page.signedIn)
     throw new Error("You are signed out of Reddit. Open Reddit and sign in.");
 
+  const cookie = async (name: string) =>
+    (await session.cookies.get({ url: ORIGIN, name }))[0]?.value;
   return createConnection({
     release: page.release,
-    csrfToken: async () =>
-      (await session.cookies.get({ url: ORIGIN, name: "csrf_token" }))[0]
-        ?.value,
+    csrfToken: () => cookie("csrf_token"),
+    signIn: () => cookie("reddit_session"),
     send: ({ path, ...init }) =>
       run<Response>(
         `fetch(${JSON.stringify(ORIGIN + path)}, ${JSON.stringify(init)})

@@ -126,6 +126,30 @@ describe("runner", () => {
     expect(db.items(accountId, "comments")).toHaveLength(3);
   });
 
+  it("never deletes in overwrite only, even if a post lost its text", async () => {
+    const post = (id: string, body: string) =>
+      item(id, { kind: "posts", body });
+    db.saveItems(accountId, [post("a", "words"), post("b", "words")], "export");
+    const asked: string[] = [];
+    const runner = setup(async (target, action) => {
+      asked.push(target.id);
+      expect(action.remove).toBe(false);
+      const other = target.id === "a" ? "b" : "a";
+      db.saveItems(accountId, [post(other, "")], "export");
+    });
+    const runId = runner.start(
+      accountId,
+      "posts",
+      DEFAULT_RULE,
+      "overwrite",
+      Date.now(),
+    );
+    await vi.waitFor(() => expect(db.run(runId)?.status).toBe("done"));
+    expect(asked).toHaveLength(1);
+    expect(db.run(runId)).toMatchObject({ done: 1, failed: 1 });
+    expect(db.items(accountId, "posts")).toHaveLength(2);
+  });
+
   it("only deletes a post that has no text", async () => {
     db.saveItems(
       accountId,

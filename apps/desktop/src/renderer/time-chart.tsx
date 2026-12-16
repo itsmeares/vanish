@@ -116,7 +116,7 @@ export const TimeChart = ({
     dated.filter((createdAt) => createdAt >= from && createdAt < to).length +
     (shownAge.type === "any" ? undated : 0);
 
-  if (dated.length === 0)
+  if (dated.length === 0 && age.type === "any")
     return (
       <p className="text-meta text-muted-foreground">
         None of these have a date, so they all count from any time.

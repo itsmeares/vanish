@@ -43,9 +43,9 @@ const richText = (text: string) =>
   });
 
 /**
- * Looks at the page of an item Reddit refused to change. An item is gone only
- * if the page shows it as deleted, or is about this comment and has no such
- * comment, as after a moderator removed it.
+ * Looks at the page of an item Reddit refused to change. "Not shown" is a page
+ * about this comment without the comment, as after a moderator removed it. That
+ * does not prove it is deleted.
  */
 const look = async ({ read }: Connection, { id, url }: Item) => {
   if (!url) return "unknown";
@@ -61,7 +61,7 @@ const look = async ({ read }: Connection, { id, url }: Item) => {
       ? "gone"
       : "unknown";
   if (page.querySelector(`shreddit-comment-tree[thingId="${id}"]`))
-    return "gone";
+    return "not shown";
   return page.querySelector('faceplate-partial[src*="/mature-access?"]')
     ? "age check"
     : "unknown";
@@ -76,8 +76,8 @@ export const remove = async (
   const { change, editPost } = connection;
   // Only for the person's own words. A vote can outlive the post's author.
   const own = item.kind === "comments" || item.kind === "posts";
-  /** False if Reddit refused because the item is gone. */
-  const worked = async (work: Promise<void>) => {
+  /** False if Reddit refused because there is nothing left to change. */
+  const worked = async (work: Promise<void>, deletes = false) => {
     try {
       await work;
       return true;
@@ -85,6 +85,12 @@ export const remove = async (
       if (!(error instanceof Refused)) throw error;
       const found = await look(connection, item);
       if (found === "gone" && own) return false;
+      if (found === "not shown" && own) {
+        if (!deletes) return false;
+        throw new Skipped(
+          "Reddit no longer shows this comment and did not confirm the delete.",
+        );
+      }
       if (found === "age check")
         throw new Skipped(
           action.overwrite !== null && action.remove
@@ -113,7 +119,7 @@ export const remove = async (
         if (!action.remove) {
           if (!written)
             throw new Skipped(
-              "Already gone from Reddit, so nothing to overwrite.",
+              "Reddit no longer shows this, so there is nothing to overwrite.",
             );
           return;
         }
@@ -122,7 +128,7 @@ export const remove = async (
       }
       // A comment a moderator removed cannot be overwritten, but it can still
       // be deleted, so gone items are asked for too.
-      if (action.remove) await worked(change(`Delete${noun}`, target));
+      if (action.remove) await worked(change(`Delete${noun}`, target), true);
       return;
     case "votes":
       await worked(
