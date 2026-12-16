@@ -50,7 +50,7 @@ const confirmed = (operation: string, text: string) => {
   throw new Error(
     reason
       ? `Reddit did not accept ${operation}: ${reason}`
-      : `Reddit did not confirm ${operation}.`,
+      : `Reddit did not confirm ${operation}. Its answer: ${text.slice(0, 300)}`,
   );
 };
 
