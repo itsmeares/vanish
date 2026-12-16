@@ -1,20 +1,41 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { Mode } from "../shared/api";
 import { hasText, PLATFORMS, type Kind } from "../shared/platforms";
 import { replacementText } from "../shared/replacement";
-import { judge, type Item, type Rule } from "../shared/rule";
+import {
+  canOverwrite,
+  judge,
+  type Item,
+  type Mode,
+  type Rule,
+} from "../shared/rule";
 import type { Db } from "./db";
 
 /** What to do to one item: write new text over it, remove it, or both. */
 export type Action = { overwrite: string | null; remove: boolean };
 
+/** The site asked for a break of a known length and did nothing to the item. */
+export class SlowDown extends Error {
+  constructor(
+    message: string,
+    readonly waitMs: number,
+  ) {
+    super(message);
+  }
+}
+
+/** The site will not let this one item be changed, for a known reason. The rest can go on. */
+export class Skipped extends Error {}
+
+// The same item refused this often means the break did not help.
+const MAX_BREAKS = 3;
+
 /** The platform code that talks to the site for one signed-in account. */
 export type Remover = { remove: (item: Item, action: Action) => Promise<void> };
 
-const actionFor = (kind: Kind, mode: Mode, text: () => string): Action => {
-  if (!hasText(kind)) return { overwrite: null, remove: true };
-  if (mode === "delete") return { overwrite: null, remove: true };
+const actionFor = (item: Item, mode: Mode, text: () => string): Action => {
+  if (mode === "delete" || !canOverwrite(item))
+    return { overwrite: null, remove: true };
   return { overwrite: text(), remove: mode === "overwrite-delete" };
 };
 
@@ -28,6 +49,7 @@ export const matching = (
   accountId: number,
   kind: Kind,
   rule: Rule,
+  mode: Mode,
   now: number,
 ) => {
   const account = db.accounts().find((row) => row.id === accountId);
@@ -36,6 +58,7 @@ export const matching = (
     rule,
     Math.min(now, Date.now()),
     PLATFORMS[account.platform].community.prefix,
+    mode,
   );
   return db
     .items(accountId, kind)
@@ -61,6 +84,8 @@ export const createRunner = ({
   const loop = async (runId: number) => {
     if (looping.has(runId)) return;
     looping.add(runId);
+    let breaks = 0;
+    let pace = pauseMs;
     try {
       for (;;) {
         const run = db.run(runId);
@@ -85,14 +110,44 @@ export const createRunner = ({
           db.finishItem(runId, itemId, null);
           continue;
         }
+        if (
+          run.mode === "overwrite" &&
+          hasText(item.kind) &&
+          !canOverwrite(item)
+        ) {
+          // It had text when the list was confirmed. Deleting it instead is
+          // not what the person agreed to.
+          db.finishItem(runId, itemId, "It has no text to overwrite.");
+          continue;
+        }
         const { text, randomWords } = db.settings();
-        const action = actionFor(run.kind, run.mode, () =>
+        const action = actionFor(item, run.mode, () =>
           replacementText({ text, randomWords }),
         );
         inFlight.add(run.accountId);
         try {
           await site.remove(item, action);
         } catch (error) {
+          if (error instanceof SlowDown && breaks < MAX_BREAKS) {
+            breaks++;
+            // Going on at the same speed would only meet the limit again.
+            pace += pauseMs;
+            if (db.run(runId)?.status === "running")
+              db.setRunStatus(runId, "running", error.message);
+            onChange(run);
+            await sleep(error.waitMs + pace);
+            if (db.run(runId)?.status === "running")
+              db.setRunStatus(runId, "running");
+            onChange(run);
+            continue;
+          }
+          if (error instanceof Skipped) {
+            db.finishItem(runId, itemId, error.message);
+            onChange(run);
+            breaks = 0;
+            await sleep(pace);
+            continue;
+          }
           // Stop on anything unexpected. Resuming retries the item, which is
           // safe: deleting, unvoting or unsaving twice changes nothing.
           const message =
@@ -110,7 +165,8 @@ export const createRunner = ({
           db.setBody(run.accountId, run.kind, itemId, action.overwrite);
         db.finishItem(runId, itemId, null);
         onChange(run);
-        await sleep(pauseMs);
+        breaks = 0;
+        await sleep(pace);
       }
     } finally {
       looping.delete(runId);
@@ -141,7 +197,7 @@ export const createRunner = ({
         throw new Error(
           "This account already has a cleanup running. Finish or stop it first.",
         );
-      const items = matching(db, accountId, kind, rule, now);
+      const items = matching(db, accountId, kind, rule, mode, now);
       if (items.length === 0)
         throw new Error("Nothing matches, so there is nothing to remove.");
       const runId = db.createRun(

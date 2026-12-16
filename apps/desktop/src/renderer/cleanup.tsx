@@ -10,6 +10,7 @@ import {
 } from "@vanish/ui/components/dialog";
 import {
   Empty,
+  EmptyContent,
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
@@ -35,6 +36,7 @@ import {
 import {
   ChevronDownIcon,
   ExternalLinkIcon,
+  FileArchiveIcon,
   PauseIcon,
   PlayIcon,
   RefreshCwIcon,
@@ -42,9 +44,9 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-import type { Account, Mode, Run, Settings } from "../shared/api";
+import type { Account, AppState, Run, Settings } from "../shared/api";
 import { hasText, type Kind, type Platform } from "../shared/platforms";
-import { judge, type Rule } from "../shared/rule";
+import { judge, type Mode, type Rule } from "../shared/rule";
 import { useItems, vanish } from "./bridge";
 import { count, doneWord, plural } from "./format";
 import { ItemList, type Row } from "./item-list";
@@ -124,8 +126,14 @@ const RunBar = ({ platform, run }: { platform: Platform; run: Run }) => {
       </div>
       <Progress value={run.total === 0 ? 0 : (finished / run.total) * 100} />
       {run.error && (
-        <p className="text-meta text-destructive-foreground">
-          Stopped on an error {platform.name} sent: {run.error}
+        <p
+          className={
+            paused
+              ? "text-meta text-destructive-foreground"
+              : "text-meta text-muted-foreground"
+          }
+        >
+          {run.error}
         </p>
       )}
     </div>
@@ -138,33 +146,41 @@ export const Cleanup = ({
   kind,
   rule,
   run,
+  scanning,
+  demo,
   settings,
   onKind,
   onRule,
   onSettings,
+  onReadExport,
 }: {
   account: Account;
   platform: Platform;
   kind: Kind;
   rule: Rule;
   run: Run | null;
+  scanning: AppState["scanning"];
+  demo: boolean;
   settings: Settings;
   onKind: (kind: Kind) => void;
   onRule: (rule: Rule) => void;
   onSettings: (change: Partial<Settings>) => void;
+  onReadExport: () => void;
 }) => {
   const items = useItems(account.id, kind);
   const [filter, setFilter] = useState<"goes" | "kept" | "all">("goes");
   const [selected, setSelected] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
-  const locked = run !== null;
+  const scan = scanning?.accountId === account.id ? scanning : null;
+  const scanningHere = scan?.kind === kind;
+  const locked = run !== null || scan !== null;
   const names = platform.kinds[kind];
   const mode = hasText(kind) ? settings.mode : "delete";
 
   const { rows, goes, kept, now } = useMemo(() => {
     const judgedAt = Date.now();
-    const verdict = judge(rule, judgedAt, platform.community.prefix);
+    const verdict = judge(rule, judgedAt, platform.community.prefix, mode);
     const all: Row[] = [];
     let goesCount = 0;
     for (const item of items ?? []) {
@@ -179,7 +195,7 @@ export const Cleanup = ({
       kept: all.length - goesCount,
       now: judgedAt,
     };
-  }, [items, rule, platform]);
+  }, [items, rule, platform, mode]);
 
   const shown = useMemo(
     () =>
@@ -239,7 +255,7 @@ export const Cleanup = ({
 
   const backup = async () => {
     const result = await attempt(() =>
-      vanish.saveBackup({ accountId: account.id, kind, rule, now }),
+      vanish.saveBackup({ accountId: account.id, kind, rule, mode, now }),
     );
     if (result?.saved)
       notify(
@@ -248,6 +264,13 @@ export const Cleanup = ({
   };
 
   const total = account.counts[kind];
+  const startScan = () =>
+    void attempt(() => vanish.scan(account.id, kind)).then((found) => {
+      if (found !== undefined)
+        notify(
+          `Found ${plural(found, names.one, names.many)} on ${platform.name}.`,
+        );
+    });
 
   return (
     <>
@@ -255,6 +278,9 @@ export const Cleanup = ({
         <TopRow edge={current ? undefined : "right"} className="gap-3 px-8">
           <h1 className="text-headline font-semibold">{names.label}</h1>
           <span className="text-muted-foreground">{count(total)} found</span>
+          {scanningHere && total > 0 && (
+            <Spinner className="size-4 text-primary" />
+          )}
           <span className="flex-1" />
           <Tooltip>
             <TooltipTrigger
@@ -262,19 +288,17 @@ export const Cleanup = ({
                 <Button
                   variant="ghost-muted"
                   size="sm"
-                  disabled={!account.canScan || locked}
-                  onClick={() =>
-                    void attempt(() => vanish.scan(account.id, kind))
-                  }
+                  disabled={demo || scanning !== null || run !== null}
+                  onClick={startScan}
                 />
               }
             >
               <RefreshCwIcon />
-              Scan again
+              {scanningHere ? "Scanning" : "Scan"}
             </TooltipTrigger>
-            {!account.canScan && (
+            {demo && (
               <TooltipPopup>
-                Scanning {platform.name} arrives with {platform.name} support.
+                The demo does not connect to {platform.name}.
               </TooltipPopup>
             )}
           </Tooltip>
@@ -292,16 +316,40 @@ export const Cleanup = ({
           <div className="grid flex-1 place-items-center">
             <Spinner className="size-5 text-muted-foreground" />
           </div>
+        ) : total === 0 && scanningHere ? (
+          <div className="flex flex-1 items-center justify-center gap-3">
+            <Spinner className="size-5 text-primary" />
+            Looking for your {names.many} on {platform.name}
+          </div>
         ) : total === 0 ? (
           <Empty className="flex-1">
             <EmptyHeader>
               <EmptyTitle>No {names.many} found yet</EmptyTitle>
               <EmptyDescription>
-                {account.canScan
-                  ? `Scan this account to find its ${names.many}.`
-                  : `Vanish cannot scan ${platform.name} yet. Scanning comes with ${platform.name} support in the first release.`}
+                A scan finds what {platform.name} still lists on your profile.
+                Your data export also has the older ones.
               </EmptyDescription>
             </EmptyHeader>
+            <EmptyContent className="flex-row justify-center">
+              <Button disabled={demo || locked} onClick={startScan}>
+                <RefreshCwIcon />
+                Scan {platform.name}
+              </Button>
+              <Button variant="outline" onClick={onReadExport}>
+                <FileArchiveIcon />
+                Read data export
+              </Button>
+              <Button
+                variant="ghost-muted"
+                onClick={() =>
+                  void attempt(() =>
+                    vanish.openBrowser(account.id, platform.exportUrl),
+                  )
+                }
+              >
+                Ask {platform.name} for the export
+              </Button>
+            </EmptyContent>
           </Empty>
         ) : (
           <>
@@ -327,13 +375,13 @@ export const Cleanup = ({
                     will be {doneWord(platform, kind, mode)}.{" "}
                     {kept > 0 && (
                       <span className="text-muted-foreground">
-                        {count(kept)} kept by your rules and picks.
+                        {count(kept)} kept.
                       </span>
                     )}
                   </p>
                   <Button
                     variant="outline"
-                    disabled={goes === 0}
+                    disabled={goes === 0 || locked}
                     onClick={() => void backup()}
                   >
                     Save backup first
@@ -341,7 +389,7 @@ export const Cleanup = ({
                   <div className="flex">
                     <Button
                       className={hasText(kind) ? "rounded-e-none" : undefined}
-                      disabled={goes === 0}
+                      disabled={goes === 0 || locked}
                       onClick={() => setConfirming(true)}
                     >
                       {actionLabel(platform, kind, mode, goes)}
@@ -464,6 +512,9 @@ export const Cleanup = ({
             </DialogTitle>
             <DialogDescription>
               {hasText(kind) ? `${MODE_LABELS[mode].detail} ` : ""}
+              {kind === "posts" && mode === "overwrite-delete"
+                ? "Link and image posts have no text to replace, so they are only deleted. "
+                : ""}
               Vanish works through them one at a time, with a short pause
               between each, so a big list takes a while. You can pause or stop
               at any time. What is done on {platform.name} cannot be undone.

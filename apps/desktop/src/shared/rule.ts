@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { Kind } from "./platforms";
+import { hasText, type Kind } from "./platforms";
 
 /** One thing Vanish found on an account. */
 export type Item = {
@@ -11,10 +11,23 @@ export type Item = {
   title: string;
   body: string;
   url: string;
-  score: number;
-  /** When it was posted, in milliseconds. */
-  createdAt: number;
+  /** Null when the source does not say, like Reddit's data export. */
+  score: number | null;
+  /** When it was posted, in milliseconds. Null when the source does not say. */
+  createdAt: number | null;
+  /** Whether a post is a text post. Null when the source does not say. */
+  isText: boolean | null;
 };
+
+export const MODES = ["overwrite-delete", "overwrite", "delete"] as const;
+export type Mode = (typeof MODES)[number];
+
+export const NO_TEXT = "no text to overwrite";
+
+/** Only words can be replaced: a link or image post can just be deleted. */
+export const canOverwrite = (item: Item) =>
+  item.kind === "comments" ||
+  (item.kind === "posts" && (item.isText ?? item.body !== ""));
 
 const DAY = 86_400_000;
 
@@ -80,8 +93,11 @@ const contains = (item: Item, text: string) => {
   );
 };
 
+// An unknown date or score never counts as matching a limit: when in doubt,
+// an item stays off the list.
 const inAge = (item: Item, age: Rule["age"], now: number) => {
   if (age.type === "any") return true;
+  if (item.createdAt === null) return false;
   if (age.type === "older") return item.createdAt < now - age.days * DAY;
   return item.createdAt >= age.from && item.createdAt < age.to;
 };
@@ -94,7 +110,7 @@ export const keepLabel = (keep: KeepRule, prefix: string) => {
 };
 
 /** Builds the judge once per rule, so a 100,000 item list stays fast. */
-export const judge = (rule: Rule, now: number, prefix: string) => {
+export const judge = (rule: Rule, now: number, prefix: string, mode: Mode) => {
   const communities = new Set(
     rule.communities.map((name) => name.toLowerCase()),
   );
@@ -103,19 +119,27 @@ export const judge = (rule: Rule, now: number, prefix: string) => {
     if (communities.size > 0 && !communities.has(item.community.toLowerCase()))
       return { type: "out" };
     if (!inAge(item, rule.age, now)) return { type: "out" };
-    if (rule.maxScore !== null && item.score >= rule.maxScore)
+    if (
+      rule.maxScore !== null &&
+      (item.score === null || item.score >= rule.maxScore)
+    )
       return { type: "out" };
     if (rule.text && !contains(item, rule.text)) return { type: "out" };
     for (const keep of rule.keep) {
+      // A points rule protects items whose points are unknown.
+      if (keep.type === "score" && item.score === null)
+        return { type: "kept", reason: "points unknown" };
       const kept =
         keep.type === "community"
           ? item.community.toLowerCase() === keep.value.toLowerCase()
           : keep.type === "score"
-            ? item.score > keep.min
+            ? (item.score ?? 0) > keep.min
             : contains(item, keep.value);
       if (kept) return { type: "kept", reason: keepLabel(keep, prefix) };
     }
     if (keepIds.has(item.id)) return { type: "kept", reason: "kept by you" };
+    if (hasText(item.kind) && mode === "overwrite" && !canOverwrite(item))
+      return { type: "kept", reason: NO_TEXT };
     return { type: "goes" };
   };
 };

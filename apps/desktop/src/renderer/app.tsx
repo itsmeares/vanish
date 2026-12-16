@@ -65,7 +65,7 @@ const useRunEndings = (state: AppState | null) => {
           run.status === "done"
             ? `Cleanup finished for ${run.accountName}`
             : `Cleanup stopped for ${run.accountName}`,
-          `${plural(run.done, names.one, names.many)} ${doneWord(platform, run.kind, run.mode)}.`,
+          `${plural(run.done, names.one, names.many)} ${doneWord(platform, run.kind, run.mode)}.${run.status === "done" && run.failed > 0 ? ` ${run.failed} left. ${run.error}` : ""}`,
         );
       }
     });
@@ -110,6 +110,17 @@ const Shell = ({ state }: { state: AppState }) => {
 
   const platform = PLATFORMS[account.platform];
   const key = `${account.id}:${kind}`;
+  const readExport = () =>
+    void attempt(() => vanish.readExport(account.id)).then((result) => {
+      if (!result) return;
+      const skipped = result.found - result.added;
+      notify(
+        `Read ${plural(result.added, "item", "items")} from the export`,
+        skipped > 0
+          ? `${plural(skipped, "item was", "items were")} already removed by Vanish.`
+          : undefined,
+      );
+    });
   const run =
     state.runs.find(
       (row) => row.accountId === account.id && row.kind === kind,
@@ -130,11 +141,11 @@ const Shell = ({ state }: { state: AppState }) => {
         }
         onRemoveAccount={() => setDialog("remove")}
         onRecord={() => setDialog("record")}
+        onReadExport={readExport}
         onHistory={() => setDialog("history")}
         onSettings={() => setDialog("settings")}
       />
       <div className="flex min-w-0 flex-1 flex-col">
-        <RecordingBar state={state} />
         <div className="flex min-h-0 flex-1">
           <Cleanup
             account={account}
@@ -142,12 +153,17 @@ const Shell = ({ state }: { state: AppState }) => {
             kind={kind}
             rule={rules[key] ?? DEFAULT_RULE}
             run={run}
+            scanning={state.scanning}
+            demo={state.demo}
             settings={settings}
             onKind={setKind}
             onRule={(rule) => setRules((all) => ({ ...all, [key]: rule }))}
             onSettings={changeSettings}
+            onReadExport={readExport}
           />
         </div>
+        {/* At the bottom, away from the window buttons in the top corner. */}
+        <RecordingBar state={state} />
       </div>
 
       <SettingsDialog

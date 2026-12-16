@@ -14,7 +14,7 @@ import {
 
 import { DEFAULT_RULE, type Item } from "../shared/rule";
 import { openDb, type Db } from "./db";
-import { createRunner, type Action } from "./runner";
+import { createRunner, Skipped, SlowDown, type Action } from "./runner";
 
 const item = (id: string, overrides: Partial<Item> = {}): Item => ({
   id,
@@ -25,6 +25,7 @@ const item = (id: string, overrides: Partial<Item> = {}): Item => ({
   url: `https://www.reddit.com/c/${id}`,
   score: 1,
   createdAt: Date.UTC(2020, 0, 1),
+  isText: null,
   ...overrides,
 });
 
@@ -38,11 +39,11 @@ beforeEach(() => {
   file = path.join(dir, "vanish.db");
   db = openDb(file);
   accountId = db.addAccount("reddit", "u/test");
-  db.saveItems(accountId, [
-    item("a"),
-    item("b"),
-    item("c", { community: "buildapc" }),
-  ]);
+  db.saveItems(
+    accountId,
+    [item("a"), item("b"), item("c", { community: "buildapc" })],
+    "site",
+  );
 });
 
 afterEach(() => {
@@ -68,6 +69,111 @@ const setup = (remove: (item: Item, action: Action) => Promise<void>) =>
   });
 
 describe("runner", () => {
+  it("takes a break when the site asks, then goes on with the same item", async () => {
+    const asked: string[] = [];
+    const runner = setup(async (target) => {
+      asked.push(target.id);
+      if (asked.length === 2) throw new SlowDown("a break", 1);
+    });
+    const runId = runner.start(
+      accountId,
+      "comments",
+      DEFAULT_RULE,
+      "delete",
+      Date.now(),
+    );
+    await vi.waitFor(() => expect(db.run(runId)?.status).toBe("done"));
+    expect(asked).toHaveLength(4);
+    expect(asked[2]).toBe(asked[1]);
+    expect(db.run(runId)).toMatchObject({ done: 3, failed: 0, error: null });
+  });
+
+  it("leaves an item the site will not change, keeps the reason and goes on", async () => {
+    let asked = 0;
+    const runner = setup(async () => {
+      if (++asked === 1) throw new Skipped("an age check");
+    });
+    const runId = runner.start(
+      accountId,
+      "comments",
+      DEFAULT_RULE,
+      "overwrite",
+      Date.now(),
+    );
+    await vi.waitFor(() => expect(db.run(runId)?.status).toBe("done"));
+    expect(db.run(runId)).toMatchObject({
+      done: 2,
+      failed: 1,
+      error: "an age check",
+    });
+  });
+
+  it("pauses when breaks do not help", async () => {
+    let asked = 0;
+    const runner = setup(async () => {
+      asked++;
+      throw new SlowDown("a break", 1);
+    });
+    const runId = runner.start(
+      accountId,
+      "comments",
+      DEFAULT_RULE,
+      "delete",
+      Date.now(),
+    );
+    await vi.waitFor(() => expect(db.run(runId)?.status).toBe("paused"));
+    expect(asked).toBe(4);
+    expect(db.items(accountId, "comments")).toHaveLength(3);
+  });
+
+  it("never deletes in overwrite only, even if a post lost its text", async () => {
+    const post = (id: string, body: string) =>
+      item(id, { kind: "posts", body });
+    db.saveItems(accountId, [post("a", "words"), post("b", "words")], "export");
+    const asked: string[] = [];
+    const runner = setup(async (target, action) => {
+      asked.push(target.id);
+      expect(action.remove).toBe(false);
+      const other = target.id === "a" ? "b" : "a";
+      db.saveItems(accountId, [post(other, "")], "export");
+    });
+    const runId = runner.start(
+      accountId,
+      "posts",
+      DEFAULT_RULE,
+      "overwrite",
+      Date.now(),
+    );
+    await vi.waitFor(() => expect(db.run(runId)?.status).toBe("done"));
+    expect(asked).toHaveLength(1);
+    expect(db.run(runId)).toMatchObject({ done: 1, failed: 1 });
+    expect(db.items(accountId, "posts")).toHaveLength(2);
+  });
+
+  it("only deletes a post that has no text", async () => {
+    db.saveItems(
+      accountId,
+      [
+        item("image", { kind: "posts", isText: false }),
+        item("text", { kind: "posts", isText: true }),
+      ],
+      "site",
+    );
+    const overwritten: Record<string, boolean> = {};
+    const runner = setup(async (target, action) => {
+      overwritten[target.id] = action.overwrite !== null;
+    });
+    const runId = runner.start(
+      accountId,
+      "posts",
+      DEFAULT_RULE,
+      "overwrite-delete",
+      Date.now(),
+    );
+    await vi.waitFor(() => expect(db.run(runId)?.status).toBe("done"));
+    expect(overwritten).toEqual({ image: false, text: true });
+  });
+
   it("overwrites, then deletes, and keeps only a record without the text", async () => {
     const calls: [string, Action][] = [];
     const runner = setup(
@@ -85,7 +191,7 @@ describe("runner", () => {
     expect(calls.map(([id]) => id).sort()).toEqual(["a", "b", "c"]);
     for (const [, action] of calls) {
       expect(action.remove).toBe(true);
-      expect(action.overwrite).toContain("This was removed with [Vanish]");
+      expect(action.overwrite).toContain("This was removed with Vanish");
     }
     expect(db.items(accountId, "comments")).toEqual([]);
     expect(db.run(runId)).toMatchObject({ total: 3, done: 3, failed: 0 });
@@ -243,6 +349,37 @@ describe("database", () => {
     } finally {
       raw.close();
     }
+  });
+
+  it("keeps known points and dates when a source without them is saved", () => {
+    db.saveItems(
+      accountId,
+      [item("a", { score: null, createdAt: null })],
+      "export",
+    );
+    expect(db.item(accountId, "comments", "a")).toMatchObject({
+      score: 1,
+      createdAt: Date.UTC(2020, 0, 1),
+    });
+  });
+
+  it("does not bring back what a finished run removed", async () => {
+    const runner = setup(async () => {});
+    const runId = runner.start(
+      accountId,
+      "comments",
+      { ...DEFAULT_RULE, communities: ["buildapc"] },
+      "delete",
+      Date.now(),
+    );
+    await vi.waitFor(() => expect(db.run(runId)?.status).toBe("done"));
+    expect(db.saveItems(accountId, [item("a"), item("c")], "export")).toBe(1);
+    // The site itself still lists it, so it is really there.
+    expect(db.saveItems(accountId, [item("a")], "site")).toBe(1);
+    expect(db.items(accountId, "comments").map((row) => row.id)).toEqual([
+      "a",
+      "b",
+    ]);
   });
 
   it("forgets an account's items and runs when the account is removed", () => {

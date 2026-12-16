@@ -2,6 +2,8 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { readFile } from "node:fs/promises";
+
 import { app, type BrowserWindow, dialog, ipcMain } from "electron";
 import type { z } from "zod";
 
@@ -14,19 +16,33 @@ import {
 } from "../shared/api";
 import {
   keepsHost,
+  KINDS,
   PLATFORMS,
   type Kind,
   type PlatformId,
 } from "../shared/platforms";
+import type { Item } from "../shared/rule";
 import { openDb } from "./db";
 import { demoRemover, seedDemo } from "./demo";
+import { connectPage, type Connection } from "./reddit/connection";
+import { readExport as readRedditExport } from "./reddit/export";
+import { scan as scanReddit } from "./reddit/lists";
+import { remove as removeFromReddit } from "./reddit/remove";
 import { createRecorder } from "./recorder";
-import { createRunner, matching, type Remover } from "./runner";
+import {
+  createRunner,
+  matching,
+  Skipped,
+  SlowDown,
+  type Action,
+} from "./runner";
 import { startUpdates } from "./updates";
 import {
+  closeWorker,
   createMainWindow,
   forgetAccountSession,
   openAccountBrowser,
+  openWorker,
 } from "./windows";
 
 const demo = process.argv.includes("--demo");
@@ -36,12 +52,30 @@ if (demo)
 
 if (!app.requestSingleInstanceLock()) app.quit();
 
-/** Platform code by platform. Reddit's scanner and remover arrive with Reddit support. */
-const SITES: Partial<
-  Record<PlatformId, { remover: Remover; scan?: () => Promise<void> }>
-> = demo ? { reddit: { remover: demoRemover } } : {};
+/** Platform code by platform. */
+type Site = {
+  connect: typeof connectPage;
+  scan: typeof scanReddit;
+  remove: (
+    connection: Connection,
+    item: Item,
+    action: Action,
+    pauseMs: number,
+  ) => Promise<void>;
+  readExport: (zip: Uint8Array) => { account: string | null; items: Item[] };
+};
+const SITES: Record<PlatformId, Site> = {
+  reddit: {
+    connect: connectPage,
+    scan: scanReddit,
+    remove: removeFromReddit,
+    readExport: readRedditExport,
+  },
+};
 
 const PAUSE_MS = demo ? 250 : 1500;
+// How long a hidden page stays open after its last use.
+const IDLE_MS = 60_000;
 
 const stamp = () => new Date().toISOString().slice(0, 10);
 
@@ -56,6 +90,8 @@ void app.whenReady().then(() => {
     recorder: ReturnType<typeof createRecorder>;
   } | null = null;
 
+  let scanning: { accountId: number; kind: Kind; found: number } | null = null;
+
   const account = (accountId: number) => {
     const found = db.accounts().find((row) => row.id === accountId);
     if (!found) throw new Error("That account no longer exists.");
@@ -63,9 +99,8 @@ void app.whenReady().then(() => {
   };
 
   const state = (): AppState => ({
-    accounts: db
-      .accounts()
-      .map((row) => ({ ...row, canScan: Boolean(SITES[row.platform]?.scan) })),
+    accounts: db.accounts(),
+    scanning,
     runs: db.activeRuns(),
     recording: recording && {
       accountId: recording.accountId,
@@ -85,10 +120,86 @@ void app.whenReady().then(() => {
     push();
   };
 
+  const connections = new Map<number, Promise<Connection>>();
+  const idle = new Map<number, NodeJS.Timeout>();
+  const busy = new Map<number, number>();
+  const disconnect = (accountId: number) => {
+    clearTimeout(idle.get(accountId));
+    idle.delete(accountId);
+    connections.delete(accountId);
+    closeWorker(accountId);
+  };
+
+  const connect = async (accountId: number) => {
+    const { platform } = account(accountId);
+    const worker = await openWorker(accountId, platform.homeUrl);
+    const connection = await SITES[platform.id].connect(
+      worker.contents,
+      worker.session,
+    );
+    const owner = `${platform.userPrefix}${connection.user}`;
+    const { name } = account(accountId);
+    // An account keeps its owner. Someone else signed in to its browser must
+    // not have their items mixed in, or removed.
+    if (name.startsWith(platform.userPrefix) && name !== owner)
+      throw new Error(
+        `${platform.name} is signed in as ${owner}, not ${name}. Open ${platform.name} and switch back.`,
+      );
+    if (name !== owner) {
+      db.renameAccount(accountId, owner);
+      push();
+    }
+    return connection;
+  };
+
+  /** Runs work on the account's hidden page. An error Vanish does not know closes it, so the next try starts fresh. */
+  const withConnection = async <T>(
+    accountId: number,
+    work: (connection: Connection) => Promise<T>,
+  ) => {
+    clearTimeout(idle.get(accountId));
+    busy.set(accountId, (busy.get(accountId) ?? 0) + 1);
+    try {
+      const open = await connections.get(accountId)?.catch(() => null);
+      // Both windows of an account share one sign-in. If it changed, connecting
+      // again checks whose it is, so nothing is changed on another account.
+      if (open && !(await open.sameSignIn())) disconnect(accountId);
+      const connecting = connections.get(accountId) ?? connect(accountId);
+      connections.set(accountId, connecting);
+      return await work(await connecting);
+    } catch (error) {
+      if (!(error instanceof SlowDown || error instanceof Skipped))
+        disconnect(accountId);
+      throw error;
+    } finally {
+      const left = (busy.get(accountId) ?? 1) - 1;
+      busy.set(accountId, left);
+      if (left === 0) {
+        clearTimeout(idle.get(accountId));
+        idle.set(
+          accountId,
+          setTimeout(() => disconnect(accountId), IDLE_MS),
+        );
+      }
+    }
+  };
+
   const runner = createRunner({
     db,
     remover: (accountId) =>
-      SITES[account(accountId).platform.id]?.remover ?? null,
+      demo
+        ? demoRemover
+        : {
+            remove: (item, action) =>
+              withConnection(accountId, (connection) =>
+                SITES[account(accountId).platform.id].remove(
+                  connection,
+                  item,
+                  action,
+                  PAUSE_MS,
+                ),
+              ),
+          },
     pauseMs: PAUSE_MS,
     onChange: itemsChanged,
   });
@@ -99,17 +210,17 @@ void app.whenReady().then(() => {
     push();
   });
 
-  const browse = (accountId: number, url?: string) => {
+  const browse = async (accountId: number, url?: string) => {
     const { platform, name } = account(accountId);
     if (url && !keepsHost(platform, url))
       throw new Error(`Vanish only opens ${platform.name} here.`);
-    openAccountBrowser(
+    await openAccountBrowser(
       accountId,
       `${name} · ${platform.name}`,
       url ?? platform.homeUrl,
-      (opened) => {
+      async (contents) => {
         if (recording?.accountId === accountId)
-          recording.recorder.attach(opened.webContents);
+          await recording.recorder.attach(contents);
       },
     );
   };
@@ -142,7 +253,7 @@ void app.whenReady().then(() => {
         `${platform.name} account ${count + 1}`,
       );
       push();
-      browse(accountId, platform.loginUrl);
+      await browse(accountId, platform.loginUrl);
       return accountId;
     },
     removeAccount: async (accountId) => {
@@ -151,25 +262,73 @@ void app.whenReady().then(() => {
         recording.recorder.stop();
         recording = null;
       }
+      disconnect(accountId);
       await forgetAccountSession(accountId);
       db.removeAccount(accountId);
       push();
     },
     openBrowser: async (accountId, url) => browse(accountId, url),
-    scan: async (accountId) => {
-      const scan = SITES[account(accountId).platform.id]?.scan;
-      if (!scan)
-        throw new Error("Scanning is not built yet for this platform.");
-      await scan();
+    readExport: async (accountId) => {
+      if (!window) return null;
+      const { platform } = account(accountId);
+      const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+        title: `Read a ${platform.name} data export`,
+        filters: [
+          { name: `${platform.name} data export`, extensions: ["zip"] },
+        ],
+        properties: ["openFile"],
+      });
+      if (canceled || filePaths.length === 0) return null;
+      const read = SITES[platform.id].readExport(await readFile(filePaths[0]));
+      if (db.activeRuns().some((run) => run.accountId === accountId))
+        throw new Error("Finish or stop this account's cleanup first.");
+      // Read after the file picker: a scan may have named the account meanwhile.
+      const { name } = account(accountId);
+      const owner = read.account && `${platform.userPrefix}${read.account}`;
+      // An account is named after its owner once Vanish knows it, so an export
+      // from someone else cannot fill it.
+      if (owner && name.startsWith(platform.userPrefix) && name !== owner)
+        throw new Error(`This export is for ${owner}, not ${name}.`);
+      const added = db.saveItems(accountId, read.items, "export");
+      if (owner) db.renameAccount(accountId, owner);
+      for (const kind of KINDS) itemsChanged({ accountId, kind });
+      return { found: read.items.length, added };
     },
-    startRun: async ({ accountId, kind, rule, mode, now }) =>
-      runner.start(accountId, kind, rule, mode, now),
+    scan: async (accountId, kind) => {
+      const { platform } = account(accountId);
+      if (demo)
+        throw new Error(`The demo does not connect to ${platform.name}.`);
+      if (scanning) throw new Error("A scan is already going.");
+      if (db.activeRuns().some((run) => run.accountId === accountId))
+        throw new Error("Finish or stop this account's cleanup first.");
+      const current = { accountId, kind, found: 0 };
+      scanning = current;
+      push();
+      try {
+        await withConnection(accountId, (connection) =>
+          SITES[platform.id].scan(connection, kind, PAUSE_MS, (items) => {
+            db.saveItems(accountId, items, "site");
+            current.found += items.length;
+            itemsChanged({ accountId, kind });
+          }),
+        );
+        return current.found;
+      } finally {
+        scanning = null;
+        push();
+      }
+    },
+    startRun: async ({ accountId, kind, rule, mode, now }) => {
+      if (scanning?.accountId === accountId)
+        throw new Error("Wait for the scan to finish first.");
+      return runner.start(accountId, kind, rule, mode, now);
+    },
     pauseRun: async (runId) => runner.pause(runId),
     resumeRun: async (runId) => runner.resume(runId),
     stopRun: async (runId) => runner.stop(runId),
-    saveBackup: async ({ accountId, kind, rule, now }) => {
+    saveBackup: async ({ accountId, kind, rule, mode, now }) => {
       const { platform, name } = account(accountId);
-      const items = matching(db, accountId, kind, rule, now);
+      const items = matching(db, accountId, kind, rule, mode, now);
       const saved = await saveJson(
         `vanish-backup-${platform.id}-${kind}-${stamp()}.json`,
         {
@@ -195,7 +354,7 @@ void app.whenReady().then(() => {
       const { platform } = account(accountId);
       recording = { accountId, recorder: createRecorder(platform, push) };
       push();
-      browse(accountId, platform.homeUrl);
+      await browse(accountId, platform.homeUrl);
     },
     stopRecording: async ({ save }) => {
       if (!recording) return { saved: false, count: 0 };

@@ -1,9 +1,14 @@
 import { DatabaseSync } from "node:sqlite";
 
-import type { Mode, Run, RunStatus, Settings } from "../shared/api";
-import { KINDS, type Kind, type PlatformId } from "../shared/platforms";
+import type { Run, RunStatus, Settings } from "../shared/api";
+import {
+  hasText,
+  KINDS,
+  type Kind,
+  type PlatformId,
+} from "../shared/platforms";
 import { DEFAULT_TEXT } from "../shared/replacement";
-import type { Item } from "../shared/rule";
+import type { Item, Mode } from "../shared/rule";
 
 const SCHEMA = `
 CREATE TABLE accounts (
@@ -21,8 +26,9 @@ CREATE TABLE items (
   title TEXT NOT NULL,
   body TEXT NOT NULL,
   url TEXT NOT NULL,
-  score INTEGER NOT NULL,
-  created_at INTEGER NOT NULL,
+  score INTEGER,
+  created_at INTEGER,
+  is_text INTEGER,
   PRIMARY KEY (account_id, kind, id)
 );
 CREATE TABLE runs (
@@ -75,15 +81,17 @@ const toItem = (row: Row): Item => ({
   title: String(row.title),
   body: String(row.body),
   url: String(row.url),
-  score: Number(row.score),
-  createdAt: Number(row.created_at),
+  score: row.score === null ? null : Number(row.score),
+  createdAt: row.created_at === null ? null : Number(row.created_at),
+  isText: row.is_text === null ? null : row.is_text === 1,
 });
 
 const RUN_SELECT = `
 SELECT runs.*,
   (SELECT count(*) FROM run_items WHERE run_id = runs.id) AS total,
   (SELECT count(*) FROM run_items WHERE run_id = runs.id AND state = 'done') AS done,
-  (SELECT count(*) FROM run_items WHERE run_id = runs.id AND state = 'failed') AS failed
+  (SELECT count(*) FROM run_items WHERE run_id = runs.id AND state = 'failed') AS failed,
+  (SELECT error FROM run_items WHERE run_id = runs.id AND state = 'failed' LIMIT 1) AS item_error
 FROM runs`;
 
 const toRun = (row: Row): Run => ({
@@ -95,7 +103,13 @@ const toRun = (row: Row): Run => ({
   total: Number(row.total),
   done: Number(row.done),
   failed: Number(row.failed),
-  error: row.error === null ? null : String(row.error),
+  // A skipped item does not stop a run, so its reason is on the item.
+  error:
+    row.error !== null
+      ? String(row.error)
+      : row.item_error !== null && row.status !== "paused"
+        ? String(row.item_error)
+        : null,
   createdAt: Number(row.created_at),
   finishedAt: row.finished_at === null ? null : Number(row.finished_at),
 });
@@ -124,11 +138,31 @@ export const openDb = (file: string) => {
   };
 
   const insertItem = db.prepare(`
-    INSERT INTO items (account_id, kind, id, community, title, body, url, score, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO items (account_id, kind, id, community, title, body, url, score, created_at, is_text)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (account_id, kind, id) DO UPDATE SET
       community = excluded.community, title = excluded.title, body = excluded.body,
-      url = excluded.url, score = excluded.score, created_at = excluded.created_at`);
+      url = excluded.url,
+      -- A source without points or dates, like the data export, keeps what a scan found.
+      score = coalesce(excluded.score, items.score),
+      created_at = coalesce(excluded.created_at, items.created_at),
+      is_text = coalesce(excluded.is_text, items.is_text)`);
+
+  /** Items a finished run removed, so an older source cannot bring them back. */
+  const removedIds = (accountId: number) => {
+    const rows = db
+      .prepare(
+        `SELECT runs.kind, runs.mode, run_items.item_id FROM run_items
+         JOIN runs ON runs.id = run_items.run_id
+         WHERE runs.account_id = ? AND run_items.state = 'done'`,
+      )
+      .all(accountId) as Row[];
+    return new Set(
+      rows
+        .filter((row) => !hasText(row.kind as Kind) || row.mode !== "overwrite")
+        .map((row) => `${row.kind}:${row.item_id}`),
+    );
+  };
 
   return {
     close: () => db.close(),
@@ -168,9 +202,18 @@ export const openDb = (file: string) => {
     removeAccount: (accountId: number) =>
       db.prepare("DELETE FROM accounts WHERE id = ?").run(accountId),
 
-    saveItems: (accountId: number, items: Item[]) =>
+    /**
+     * Saves what was found. Returns how many were new or updated. The site shows
+     * what is there now; an export is older, so it cannot bring back removed items.
+     */
+    saveItems: (accountId: number, items: Item[], source: "site" | "export") =>
       transaction(() => {
-        for (const item of items) {
+        const removed =
+          source === "export" ? removedIds(accountId) : new Set<string>();
+        const kept = items.filter(
+          (item) => !removed.has(`${item.kind}:${item.id}`),
+        );
+        for (const item of kept) {
           insertItem.run(
             accountId,
             item.kind,
@@ -181,13 +224,20 @@ export const openDb = (file: string) => {
             item.url,
             item.score,
             item.createdAt,
+            item.isText === null ? null : Number(item.isText),
           );
         }
         db.prepare("UPDATE accounts SET scanned_at = ? WHERE id = ?").run(
           Date.now(),
           accountId,
         );
+        return kept.length;
       }),
+
+    renameAccount: (accountId: number, name: string) =>
+      db
+        .prepare("UPDATE accounts SET name = ? WHERE id = ?")
+        .run(name, accountId),
 
     items: (accountId: number, kind: Kind) =>
       (

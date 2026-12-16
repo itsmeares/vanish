@@ -180,6 +180,11 @@ export const HistoryDialog = ({ open, onOpenChange }: Open) => {
                       {run.accountName}, {day(run.createdAt)}
                       {run.failed > 0 && `, ${run.failed} failed`}
                     </span>
+                    {run.status === "done" && run.error && (
+                      <span className="text-meta text-muted-foreground">
+                        {run.error}
+                      </span>
+                    )}
                   </span>
                   <Badge
                     variant={run.status === "done" ? "success" : "outline"}
@@ -262,7 +267,7 @@ export const RecordingBar = ({ state }: { state: AppState }) => {
   };
   return (
     <div
-      className="flex items-center gap-3 border-b bg-destructive/8 px-8 py-2.5"
+      className="flex items-center gap-3 border-t bg-destructive/8 px-8 py-2.5"
       role="status"
     >
       <span className="size-2 animate-pulse rounded-full bg-destructive" />
