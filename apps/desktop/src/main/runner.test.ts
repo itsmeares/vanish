@@ -110,7 +110,7 @@ describe("runner", () => {
     expect(calls.map(([id]) => id).sort()).toEqual(["a", "b", "c"]);
     for (const [, action] of calls) {
       expect(action.remove).toBe(true);
-      expect(action.overwrite).toContain("This was removed with [Vanish]");
+      expect(action.overwrite).toContain("This was removed with Vanish");
     }
     expect(db.items(accountId, "comments")).toEqual([]);
     expect(db.run(runId)).toMatchObject({ total: 3, done: 3, failed: 0 });

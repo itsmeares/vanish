@@ -55,7 +55,7 @@ const run = async (
     createdAt: null,
     isText: null,
   };
-  await remove(connection, item, action, 0);
+  await remove(connection, item, action);
   return sent;
 };
 

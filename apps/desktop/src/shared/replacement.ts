@@ -1,5 +1,7 @@
-export const SITE_URL = "https://vanish.itsmeares.com";
-export const DEFAULT_TEXT = `This was removed with [Vanish](${SITE_URL})`;
+// The repository by name, not as a link: the same link in thousands of edits
+// can look like spam.
+export const DEFAULT_TEXT =
+  "This was removed with Vanish (itsmeares/vanish on GitHub)";
 
 // Plain, neutral words. A few of them start each replacement, so a thousand
 // overwritten comments do not all read the same.

@@ -50,12 +50,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 type Site = {
   connect: typeof connectPage;
   scan: typeof scanReddit;
-  remove: (
-    connection: Connection,
-    item: Item,
-    action: Action,
-    pauseMs: number,
-  ) => Promise<void>;
+  remove: (connection: Connection, item: Item, action: Action) => Promise<void>;
   readExport: (zip: Uint8Array) => { account: string | null; items: Item[] };
 };
 const SITES: Record<PlatformId, Site> = {
@@ -178,7 +173,6 @@ void app.whenReady().then(() => {
                   connection,
                   item,
                   action,
-                  PAUSE_MS,
                 ),
               ),
           },
