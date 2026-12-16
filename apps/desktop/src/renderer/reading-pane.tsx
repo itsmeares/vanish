@@ -4,6 +4,7 @@ import { Kbd } from "@vanish/ui/components/kbd";
 import { ExternalLinkIcon, XIcon } from "lucide-react";
 
 import type { Platform } from "../shared/platforms";
+import { NO_TEXT } from "../shared/rule";
 import { day, points } from "./format";
 import type { Row } from "./item-list";
 import { TopRow } from "./top-row";
@@ -33,11 +34,10 @@ export const ReadingPane = ({
       aria-label="Selected item"
     >
       <TopRow edge="right" className="px-6">
-        <span className="text-meta text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">
           {platform.community.prefix}
           {item.community}
         </span>
-        <span className="flex-1" />
         <Button
           variant="ghost-muted"
           size="icon-sm"
@@ -85,8 +85,9 @@ export const ReadingPane = ({
         </div>
         {byRule && (
           <p className="text-meta text-muted-foreground">
-            A keep rule saves this one. Remove the rule in the sentence to put
-            it back.
+            {verdict.reason === NO_TEXT
+              ? "Only text can be overwritten. To remove this post, choose a way that deletes it from the menu next to the blue button."
+              : "A keep rule saves this one. Remove the rule in the sentence to put it back."}
           </p>
         )}
       </div>

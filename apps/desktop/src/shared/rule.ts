@@ -22,6 +22,8 @@ export type Item = {
 export const MODES = ["overwrite-delete", "overwrite", "delete"] as const;
 export type Mode = (typeof MODES)[number];
 
+export const NO_TEXT = "no text to overwrite";
+
 /** Only words can be replaced: a link or image post can just be deleted. */
 export const canOverwrite = (item: Item) =>
   item.kind === "comments" ||
@@ -137,7 +139,7 @@ export const judge = (rule: Rule, now: number, prefix: string, mode: Mode) => {
     }
     if (keepIds.has(item.id)) return { type: "kept", reason: "kept by you" };
     if (hasText(item.kind) && mode === "overwrite" && !canOverwrite(item))
-      return { type: "kept", reason: "no text to overwrite" };
+      return { type: "kept", reason: NO_TEXT };
     return { type: "goes" };
   };
 };

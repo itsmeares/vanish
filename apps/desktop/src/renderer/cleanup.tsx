@@ -367,7 +367,7 @@ export const Cleanup = ({
                     will be {doneWord(platform, kind, mode)}.{" "}
                     {kept > 0 && (
                       <span className="text-muted-foreground">
-                        {count(kept)} kept by your rules and picks.
+                        {count(kept)} kept.
                       </span>
                     )}
                   </p>
