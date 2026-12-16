@@ -86,7 +86,8 @@ describe("Reddit removal", () => {
 
   it("overwrites a comment before it deletes it", async () => {
     const [edit, gone] = await run("comments", "t1_a", {
-      overwrite: "amber oak\n\nRemoved with [Vanish](https://example.com)",
+      overwrite:
+        "amber oak\n\nRemoved with [Vanish](https://example.com).\nBye",
       remove: true,
     });
     expect(edit.operation).toBe("UpdateComment");
@@ -96,11 +97,16 @@ describe("Reddit removal", () => {
       document: [
         {
           e: "par",
+          c: [{ e: "text", t: "amber oak" }],
+        },
+        {
+          e: "par",
           c: [
-            {
-              e: "text",
-              t: "amber oak Removed with Vanish https://example.com",
-            },
+            { e: "text", t: "Removed with " },
+            { e: "link", t: "Vanish", u: "https://example.com" },
+            { e: "text", t: "." },
+            { e: "br" },
+            { e: "text", t: "Bye" },
           ],
         },
       ],

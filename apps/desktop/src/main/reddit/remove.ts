@@ -4,23 +4,40 @@ import type { Item } from "../../shared/rule";
 import type { Action } from "../runner";
 import type { Connection } from "./connection";
 
-/** Reddit's editor format. Links become plain addresses, which Reddit makes clickable. */
+type Node =
+  | { e: "text"; t: string }
+  | { e: "link"; t: string; u: string }
+  | { e: "br" };
+
+const LINK = /\[([^\]]+)\]\((https?:[^)\s]+)\)/g;
+
+const line = (text: string): Node[] => {
+  const nodes: Node[] = [];
+  let end = 0;
+  for (const match of text.matchAll(LINK)) {
+    if (match.index > end)
+      nodes.push({ e: "text", t: text.slice(end, match.index) });
+    nodes.push({ e: "link", t: match[1], u: match[2] });
+    end = match.index + match[0].length;
+  }
+  if (end < text.length) nodes.push({ e: "text", t: text.slice(end) });
+  return nodes;
+};
+
+/** Reddit's editor format: a blank line starts a paragraph, and `[word](address)` is a link. */
 const richText = (text: string) =>
   JSON.stringify({
-    document: [
-      {
+    document: text
+      .trim()
+      .split(/\n\s*\n/)
+      .map((paragraph) => ({
         e: "par",
-        c: [
-          {
-            e: "text",
-            t: text
-              .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, "$1 $2")
-              .replace(/\s+/g, " ")
-              .trim(),
-          },
-        ],
-      },
-    ],
+        c: paragraph
+          .split("\n")
+          .flatMap((part, index): Node[] =>
+            index === 0 ? line(part) : [{ e: "br" }, ...line(part)],
+          ),
+      })),
   });
 
 export const remove = async (
