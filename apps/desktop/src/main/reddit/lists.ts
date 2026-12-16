@@ -39,6 +39,7 @@ const toPost = (post: HTMLElement, kind: Kind): Item => ({
   url: ORIGIN + (post.getAttribute("permalink") ?? "/"),
   score: number(post.getAttribute("score")),
   createdAt: time(post.getAttribute("created-timestamp")),
+  isText: post.getAttribute("post-type") === "text",
 });
 
 const toComment = (comment: HTMLElement, kind: Kind): Item => {
@@ -59,6 +60,7 @@ const toComment = (comment: HTMLElement, kind: Kind): Item => {
     createdAt: time(
       comment.querySelector("faceplate-timeago")?.getAttribute("ts"),
     ),
+    isText: null,
   };
 };
 

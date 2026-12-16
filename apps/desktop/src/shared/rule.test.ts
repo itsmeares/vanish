@@ -6,6 +6,7 @@ import {
   judge,
   ruleSchema,
   type Item,
+  type Mode,
   type Rule,
 } from "./rule";
 
@@ -21,15 +22,30 @@ const item = (overrides: Partial<Item> = {}): Item => ({
   url: "https://www.reddit.com/r/AskReddit/comments/x/",
   score: 12,
   createdAt: NOW - 400 * DAY,
+  isText: null,
   ...overrides,
 });
 
-const verdict = (rule: Partial<Rule>, target: Item) =>
-  judge({ ...DEFAULT_RULE, ...rule }, NOW, "r/")(target);
+const verdict = (rule: Partial<Rule>, target: Item, mode: Mode = "delete") =>
+  judge({ ...DEFAULT_RULE, ...rule }, NOW, "r/", mode)(target);
 
 describe("judge", () => {
   it("puts everything on the list by default", () => {
     expect(verdict({}, item())).toEqual({ type: "goes" });
+  });
+
+  it("leaves posts without text alone when only overwriting", () => {
+    const image = item({ kind: "posts", isText: false, body: "a caption" });
+    expect(verdict({}, image, "overwrite")).toEqual({
+      type: "kept",
+      reason: "no text to overwrite",
+    });
+    expect(verdict({}, image, "overwrite-delete")).toEqual({ type: "goes" });
+    const text = item({ kind: "posts", isText: true });
+    expect(verdict({}, text, "overwrite")).toEqual({ type: "goes" });
+    // The data export does not say, so a post with words counts as text.
+    const exported = item({ kind: "posts", isText: null, body: "words" });
+    expect(verdict({}, exported, "overwrite")).toEqual({ type: "goes" });
   });
 
   it("keeps items with an unknown date or score off limited lists", () => {

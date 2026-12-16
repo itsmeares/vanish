@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 
-import type { Mode, Run, RunStatus, Settings } from "../shared/api";
+import type { Run, RunStatus, Settings } from "../shared/api";
 import {
   hasText,
   KINDS,
@@ -8,7 +8,7 @@ import {
   type PlatformId,
 } from "../shared/platforms";
 import { DEFAULT_TEXT } from "../shared/replacement";
-import type { Item } from "../shared/rule";
+import type { Item, Mode } from "../shared/rule";
 
 const SCHEMA = `
 CREATE TABLE accounts (
@@ -28,6 +28,7 @@ CREATE TABLE items (
   url TEXT NOT NULL,
   score INTEGER,
   created_at INTEGER,
+  is_text INTEGER,
   PRIMARY KEY (account_id, kind, id)
 );
 CREATE TABLE runs (
@@ -82,6 +83,7 @@ const toItem = (row: Row): Item => ({
   url: String(row.url),
   score: row.score === null ? null : Number(row.score),
   createdAt: row.created_at === null ? null : Number(row.created_at),
+  isText: row.is_text === null ? null : row.is_text === 1,
 });
 
 const RUN_SELECT = `
@@ -129,14 +131,15 @@ export const openDb = (file: string) => {
   };
 
   const insertItem = db.prepare(`
-    INSERT INTO items (account_id, kind, id, community, title, body, url, score, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO items (account_id, kind, id, community, title, body, url, score, created_at, is_text)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (account_id, kind, id) DO UPDATE SET
       community = excluded.community, title = excluded.title, body = excluded.body,
       url = excluded.url,
       -- A source without points or dates, like the data export, keeps what a scan found.
       score = coalesce(excluded.score, items.score),
-      created_at = coalesce(excluded.created_at, items.created_at)`);
+      created_at = coalesce(excluded.created_at, items.created_at),
+      is_text = coalesce(excluded.is_text, items.is_text)`);
 
   /** Items a finished run removed, so an older source cannot bring them back. */
   const removedIds = (accountId: number) => {
@@ -214,6 +217,7 @@ export const openDb = (file: string) => {
             item.url,
             item.score,
             item.createdAt,
+            item.isText === null ? null : Number(item.isText),
           );
         }
         db.prepare("UPDATE accounts SET scanned_at = ? WHERE id = ?").run(

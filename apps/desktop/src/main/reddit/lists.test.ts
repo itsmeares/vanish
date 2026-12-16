@@ -11,7 +11,7 @@ const more = (src: string) =>
 const post = (id: string, author = "sunny_meadow") => `
   <shreddit-post permalink="/r/test/comments/${id}/a_title/" user-id="t2_me"
     created-timestamp="2026-12-16T20:41:31.637000+0000" id="t3_${id}"
-    post-title="Salt &amp; pepper" score="12" author="${author}"
+    post-type="text" post-title="Salt &amp; pepper" score="12" author="${author}"
     subreddit-prefixed-name="r/test">
     <shreddit-post-text-body><div id="t3_${id}-post-rtjson-content"><p>hi there</p></div></shreddit-post-text-body>
     <shreddit-post-overflow-menu id="menu"></shreddit-post-overflow-menu>
@@ -36,6 +36,9 @@ const connection = (pages: Record<string, string>): Connection => ({
     const page = pages[path.split("?screen")[0]];
     if (page === undefined) throw new Error(`Unexpected ${path}`);
     return page;
+  },
+  editPost: async () => {
+    throw new Error("A scan changes nothing.");
   },
   change: async () => {
     throw new Error("A scan changes nothing.");
@@ -71,6 +74,7 @@ describe("Reddit lists", () => {
         url: "https://www.reddit.com/r/test/comments/1abc/a_title/",
         score: 12,
         createdAt: Date.UTC(2026, 11, 16, 20, 41, 31, 637),
+        isText: true,
       },
       {
         id: "t1_2def",
@@ -81,6 +85,7 @@ describe("Reddit lists", () => {
         url: "https://www.reddit.com/r/test/comments/1abc/comment/2def/?context=3",
         score: -3,
         createdAt: Date.UTC(2026, 11, 16, 20, 41, 50, 30),
+        isText: null,
       },
     ]);
   });

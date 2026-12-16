@@ -1,5 +1,5 @@
-import type { Mode } from "../shared/api";
 import { hasText, type Kind, type Platform } from "../shared/platforms";
+import type { Mode } from "../shared/rule";
 
 export const count = (value: number) => value.toLocaleString("en");
 

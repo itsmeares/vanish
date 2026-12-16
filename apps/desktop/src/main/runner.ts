@@ -1,9 +1,14 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { Mode } from "../shared/api";
-import { hasText, PLATFORMS, type Kind } from "../shared/platforms";
+import { PLATFORMS, type Kind } from "../shared/platforms";
 import { replacementText } from "../shared/replacement";
-import { judge, type Item, type Rule } from "../shared/rule";
+import {
+  canOverwrite,
+  judge,
+  type Item,
+  type Mode,
+  type Rule,
+} from "../shared/rule";
 import type { Db } from "./db";
 
 /** What to do to one item: write new text over it, remove it, or both. */
@@ -12,9 +17,9 @@ export type Action = { overwrite: string | null; remove: boolean };
 /** The platform code that talks to the site for one signed-in account. */
 export type Remover = { remove: (item: Item, action: Action) => Promise<void> };
 
-const actionFor = (kind: Kind, mode: Mode, text: () => string): Action => {
-  if (!hasText(kind)) return { overwrite: null, remove: true };
-  if (mode === "delete") return { overwrite: null, remove: true };
+const actionFor = (item: Item, mode: Mode, text: () => string): Action => {
+  if (mode === "delete" || !canOverwrite(item))
+    return { overwrite: null, remove: true };
   return { overwrite: text(), remove: mode === "overwrite-delete" };
 };
 
@@ -28,6 +33,7 @@ export const matching = (
   accountId: number,
   kind: Kind,
   rule: Rule,
+  mode: Mode,
   now: number,
 ) => {
   const account = db.accounts().find((row) => row.id === accountId);
@@ -36,6 +42,7 @@ export const matching = (
     rule,
     Math.min(now, Date.now()),
     PLATFORMS[account.platform].community.prefix,
+    mode,
   );
   return db
     .items(accountId, kind)
@@ -86,7 +93,7 @@ export const createRunner = ({
           continue;
         }
         const { text, randomWords } = db.settings();
-        const action = actionFor(run.kind, run.mode, () =>
+        const action = actionFor(item, run.mode, () =>
           replacementText({ text, randomWords }),
         );
         inFlight.add(run.accountId);
@@ -141,7 +148,7 @@ export const createRunner = ({
         throw new Error(
           "This account already has a cleanup running. Finish or stop it first.",
         );
-      const items = matching(db, accountId, kind, rule, now);
+      const items = matching(db, accountId, kind, rule, mode, now);
       if (items.length === 0)
         throw new Error("Nothing matches, so there is nothing to remove.");
       const runId = db.createRun(

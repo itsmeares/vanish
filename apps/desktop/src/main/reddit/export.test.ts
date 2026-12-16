@@ -56,6 +56,7 @@ describe("readExport", () => {
         url: "https://www.reddit.com/r/cooking/comments/p1/comment/abc123/",
         score: null,
         createdAt: Date.UTC(2022, 3, 8, 14, 36, 44),
+        isText: null,
       },
       {
         id: "t3_p9",
@@ -66,6 +67,7 @@ describe("readExport", () => {
         url: "https://www.reddit.com/r/movies/comments/p9/the_sequel/",
         score: null,
         createdAt: Date.UTC(2020, 9, 17, 10, 22, 44),
+        isText: null,
       },
       {
         id: "t3_v1",
@@ -76,6 +78,7 @@ describe("readExport", () => {
         url: "https://www.reddit.com/r/movies/comments/v1/a_great_trailer/",
         score: null,
         createdAt: null,
+        isText: null,
       },
       expect.objectContaining({ id: "t1_c7", kind: "votes" }),
       expect.objectContaining({

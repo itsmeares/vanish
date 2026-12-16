@@ -304,9 +304,9 @@ void app.whenReady().then(() => {
     pauseRun: async (runId) => runner.pause(runId),
     resumeRun: async (runId) => runner.resume(runId),
     stopRun: async (runId) => runner.stop(runId),
-    saveBackup: async ({ accountId, kind, rule, now }) => {
+    saveBackup: async ({ accountId, kind, rule, mode, now }) => {
       const { platform, name } = account(accountId);
-      const items = matching(db, accountId, kind, rule, now);
+      const items = matching(db, accountId, kind, rule, mode, now);
       const saved = await saveJson(
         `vanish-backup-${platform.id}-${kind}-${stamp()}.json`,
         {

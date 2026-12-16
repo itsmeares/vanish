@@ -18,6 +18,8 @@ export type Connection = {
   read: (path: string, part: "page" | "partial") => Promise<string>;
   /** Makes one change and returns only once Reddit confirmed it. */
   change: (operation: string, input: Record<string, unknown>) => Promise<void>;
+  /** Replaces the text of a text post. */
+  editPost: (id: string, richText: string) => Promise<void>;
 };
 
 const explain = (status: number) => {
@@ -84,13 +86,37 @@ export const createConnection = async ({
   )?.[1];
   if (!user) throw new Error("Reddit did not say which account is signed in.");
 
+  const token = async () => {
+    const value = await csrfToken();
+    if (!value)
+      throw new Error("Reddit's sign-in is incomplete. Open Reddit again.");
+    return value;
+  };
+
   return {
     user,
     read,
+    editPost: async (id, richText) => {
+      const { status, text } = await send({
+        path: `/svc/shreddit/edit-post/${id}`,
+        method: "POST",
+        headers: {
+          accept: "text/vnd.reddit.partial+html, application/json",
+          "content-type": "application/x-www-form-urlencoded",
+          "x-reddit-client-version": release,
+        },
+        body: new URLSearchParams({
+          content: richText,
+          mode: "richText",
+          csrf_token: await token(),
+        }).toString(),
+      });
+      if (status !== 200) throw new Error(explain(status));
+      if (!text.includes('data-edit-post-result="success"'))
+        throw new Error("Reddit did not confirm the new text of a post.");
+    },
     change: async (operation, input) => {
-      const csrf_token = await csrfToken();
-      if (!csrf_token)
-        throw new Error("Reddit's sign-in is incomplete. Open Reddit again.");
+      const csrf_token = await token();
       const { status, text } = await send({
         path: "/svc/shreddit/graphql",
         method: "POST",

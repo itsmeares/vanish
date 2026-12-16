@@ -25,6 +25,7 @@ const item = (id: string, overrides: Partial<Item> = {}): Item => ({
   url: `https://www.reddit.com/c/${id}`,
   score: 1,
   createdAt: Date.UTC(2020, 0, 1),
+  isText: null,
   ...overrides,
 });
 
@@ -68,6 +69,30 @@ const setup = (remove: (item: Item, action: Action) => Promise<void>) =>
   });
 
 describe("runner", () => {
+  it("only deletes a post that has no text", async () => {
+    db.saveItems(
+      accountId,
+      [
+        item("image", { kind: "posts", isText: false }),
+        item("text", { kind: "posts", isText: true }),
+      ],
+      "site",
+    );
+    const overwritten: Record<string, boolean> = {};
+    const runner = setup(async (target, action) => {
+      overwritten[target.id] = action.overwrite !== null;
+    });
+    const runId = runner.start(
+      accountId,
+      "posts",
+      DEFAULT_RULE,
+      "overwrite-delete",
+      Date.now(),
+    );
+    await vi.waitFor(() => expect(db.run(runId)?.status).toBe("done"));
+    expect(overwritten).toEqual({ image: false, text: true });
+  });
+
   it("overwrites, then deletes, and keeps only a record without the text", async () => {
     const calls: [string, Action][] = [];
     const runner = setup(

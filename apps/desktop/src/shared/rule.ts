@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { Kind } from "./platforms";
+import { hasText, type Kind } from "./platforms";
 
 /** One thing Vanish found on an account. */
 export type Item = {
@@ -15,7 +15,17 @@ export type Item = {
   score: number | null;
   /** When it was posted, in milliseconds. Null when the source does not say. */
   createdAt: number | null;
+  /** Whether a post is a text post. Null when the source does not say. */
+  isText: boolean | null;
 };
+
+export const MODES = ["overwrite-delete", "overwrite", "delete"] as const;
+export type Mode = (typeof MODES)[number];
+
+/** Only words can be replaced: a link or image post can just be deleted. */
+export const canOverwrite = (item: Item) =>
+  item.kind === "comments" ||
+  (item.kind === "posts" && (item.isText ?? item.body !== ""));
 
 const DAY = 86_400_000;
 
@@ -98,7 +108,7 @@ export const keepLabel = (keep: KeepRule, prefix: string) => {
 };
 
 /** Builds the judge once per rule, so a 100,000 item list stays fast. */
-export const judge = (rule: Rule, now: number, prefix: string) => {
+export const judge = (rule: Rule, now: number, prefix: string, mode: Mode) => {
   const communities = new Set(
     rule.communities.map((name) => name.toLowerCase()),
   );
@@ -126,6 +136,8 @@ export const judge = (rule: Rule, now: number, prefix: string) => {
       if (kept) return { type: "kept", reason: keepLabel(keep, prefix) };
     }
     if (keepIds.has(item.id)) return { type: "kept", reason: "kept by you" };
+    if (hasText(item.kind) && mode === "overwrite" && !canOverwrite(item))
+      return { type: "kept", reason: "no text to overwrite" };
     return { type: "goes" };
   };
 };

@@ -1,10 +1,7 @@
 import { z } from "zod";
 
 import { KINDS, PLATFORMS, type Kind, type PlatformId } from "./platforms";
-import { ruleSchema, type Item } from "./rule";
-
-export const MODES = ["overwrite-delete", "overwrite", "delete"] as const;
-export type Mode = (typeof MODES)[number];
+import { MODES, ruleSchema, type Item, type Mode } from "./rule";
 
 export type Account = {
   id: number;
@@ -51,6 +48,7 @@ const job = z.object({
   accountId: id,
   kind,
   rule: ruleSchema,
+  mode: z.enum(MODES),
   now: z.number().int().positive(),
 });
 
@@ -63,7 +61,7 @@ export const inputs = {
   openBrowser: z.tuple([id, z.string().url().max(2000).optional()]),
   scan: z.tuple([id, kind]),
   readExport: z.tuple([id]),
-  startRun: z.tuple([job.extend({ mode: z.enum(MODES) })]),
+  startRun: z.tuple([job]),
   pauseRun: z.tuple([id]),
   resumeRun: z.tuple([id]),
   stopRun: z.tuple([id]),

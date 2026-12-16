@@ -90,6 +90,7 @@ const toItem = (row: Row, kind: Kind, prefix: string): Item | null => {
     // The export has no points, and votes, saves and hides have no date.
     score: null,
     createdAt: row.date ? time(row.date) : null,
+    isText: null,
   };
 };
 

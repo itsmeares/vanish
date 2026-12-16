@@ -24,7 +24,7 @@ const richText = (text: string) =>
   });
 
 export const remove = async (
-  { change }: Connection,
+  { change, editPost }: Connection,
   item: Item,
   action: Action,
   pauseMs: number,
@@ -44,9 +44,12 @@ export const remove = async (
       if (action.remove) await change("DeleteComment", target);
       return;
     case "posts":
-      if (action.overwrite !== null)
-        throw new Error("Vanish cannot overwrite Reddit posts.");
-      return change("DeletePost", target);
+      if (action.overwrite !== null) {
+        await editPost(item.id, richText(action.overwrite));
+        if (action.remove) await sleep(pauseMs);
+      }
+      if (action.remove) await change("DeletePost", target);
+      return;
     case "votes":
       return change(`Update${noun}VoteState`, { ...target, voteState: "NONE" });
     case "saved":

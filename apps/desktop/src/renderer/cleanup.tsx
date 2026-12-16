@@ -44,9 +44,9 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-import type { Account, AppState, Mode, Run, Settings } from "../shared/api";
+import type { Account, AppState, Run, Settings } from "../shared/api";
 import { hasText, type Kind, type Platform } from "../shared/platforms";
-import { judge, type Rule } from "../shared/rule";
+import { judge, type Mode, type Rule } from "../shared/rule";
 import { useItems, vanish } from "./bridge";
 import { count, doneWord, plural } from "./format";
 import { ItemList, type Row } from "./item-list";
@@ -172,7 +172,7 @@ export const Cleanup = ({
 
   const { rows, goes, kept, now } = useMemo(() => {
     const judgedAt = Date.now();
-    const verdict = judge(rule, judgedAt, platform.community.prefix);
+    const verdict = judge(rule, judgedAt, platform.community.prefix, mode);
     const all: Row[] = [];
     let goesCount = 0;
     for (const item of items ?? []) {
@@ -187,7 +187,7 @@ export const Cleanup = ({
       kept: all.length - goesCount,
       now: judgedAt,
     };
-  }, [items, rule, platform]);
+  }, [items, rule, platform, mode]);
 
   const shown = useMemo(
     () =>
@@ -247,7 +247,7 @@ export const Cleanup = ({
 
   const backup = async () => {
     const result = await attempt(() =>
-      vanish.saveBackup({ accountId: account.id, kind, rule, now }),
+      vanish.saveBackup({ accountId: account.id, kind, rule, mode, now }),
     );
     if (result?.saved)
       notify(
@@ -504,6 +504,9 @@ export const Cleanup = ({
             </DialogTitle>
             <DialogDescription>
               {hasText(kind) ? `${MODE_LABELS[mode].detail} ` : ""}
+              {kind === "posts" && mode === "overwrite-delete"
+                ? "Link and image posts have no text to replace, so they are only deleted. "
+                : ""}
               Vanish works through them one at a time, with a short pause
               between each, so a big list takes a while. You can pause or stop
               at any time. What is done on {platform.name} cannot be undone.

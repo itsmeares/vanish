@@ -31,8 +31,13 @@ const run = async (
   const connection = await createConnection({
     release: "1",
     csrfToken: async () => "token",
-    send: async ({ method, body }) => {
+    send: async ({ path, method, body }) => {
       if (method === "GET") return { status: 200, text: CHAT };
+      if (path.startsWith("/svc/shreddit/edit-post/")) {
+        const form = Object.fromEntries(new URLSearchParams(body));
+        sent.push({ operation: path, input: form });
+        return answer("edit-post");
+      }
       const { operation, variables, csrf_token } = JSON.parse(body ?? "");
       expect(csrf_token).toBe("token");
       sent.push({ operation, input: variables.input });
@@ -48,6 +53,7 @@ const run = async (
     url: "",
     score: null,
     createdAt: null,
+    isText: null,
   };
   await remove(connection, item, action, 0);
   return sent;
@@ -103,6 +109,32 @@ describe("Reddit removal", () => {
       operation: "DeleteComment",
       input: { commentId: "t1_a" },
     });
+  });
+
+  it("overwrites a text post before it deletes it, and stops if that fails", async () => {
+    const action = { overwrite: "amber oak", remove: true };
+    const edited = {
+      status: 200,
+      text: '<div data-edit-post-result="success">',
+    };
+    const sent = await run("posts", "t3_a", action, (operation) =>
+      operation === "edit-post" ? edited : ok(operation),
+    );
+    expect(sent).toEqual([
+      {
+        operation: "/svc/shreddit/edit-post/t3_a",
+        input: {
+          content:
+            '{"document":[{"e":"par","c":[{"e":"text","t":"amber oak"}]}]}',
+          mode: "richText",
+          csrf_token: "token",
+        },
+      },
+      { operation: "DeletePost", input: { postId: "t3_a" } },
+    ]);
+    await expect(
+      run("posts", "t3_a", action, () => ({ status: 200, text: "<div>" })),
+    ).rejects.toThrow("did not confirm the new text");
   });
 
   it("does not delete a comment whose overwrite was refused", async () => {
