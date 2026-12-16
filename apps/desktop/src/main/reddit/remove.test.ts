@@ -55,7 +55,7 @@ const run = async (
     createdAt: null,
     isText: null,
   };
-  await remove(connection, item, action);
+  await remove(connection, item, action, 0);
   return sent;
 };
 
@@ -155,6 +155,29 @@ describe("Reddit removal", () => {
       }),
     ).rejects.toThrow("Too old");
     expect(asked).toEqual(["UpdateComment"]);
+  });
+
+  it("reads how long a break Reddit asks for", async () => {
+    const ask = (unit: string) =>
+      run("comments", "t1_a", { overwrite: "x", remove: true }, () => ({
+        status: 200,
+        text: JSON.stringify({
+          data: {
+            updateComment: {
+              ok: false,
+              errors: [
+                {
+                  message: `Looks like you've been doing that a lot. Take a break for 3 ${unit} before trying again.`,
+                },
+              ],
+            },
+          },
+          errors: [],
+        }),
+      }));
+    await expect(ask("saniye")).rejects.toMatchObject({ waitMs: 3000 });
+    await expect(ask("minutes")).rejects.toMatchObject({ waitMs: 180_000 });
+    await expect(ask("parsecs")).rejects.toThrow("did not accept");
   });
 
   it("stops on a rate limit, an unreadable answer and an unclear one", async () => {

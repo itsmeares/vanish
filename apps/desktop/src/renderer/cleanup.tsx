@@ -126,7 +126,15 @@ const RunBar = ({ platform, run }: { platform: Platform; run: Run }) => {
       </div>
       <Progress value={run.total === 0 ? 0 : (finished / run.total) * 100} />
       {run.error && (
-        <p className="text-meta text-destructive-foreground">{run.error}</p>
+        <p
+          className={
+            paused
+              ? "text-meta text-destructive-foreground"
+              : "text-meta text-muted-foreground"
+          }
+        >
+          {run.error}
+        </p>
       )}
     </div>
   );

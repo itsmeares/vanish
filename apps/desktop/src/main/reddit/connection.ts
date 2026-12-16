@@ -1,5 +1,7 @@
 import type { Session, WebContents } from "electron";
 
+import { SlowDown } from "../runner";
+
 export const ORIGIN = "https://www.reddit.com";
 const TIMEOUT_MS = 60_000;
 
@@ -30,6 +32,24 @@ const explain = (status: number) => {
   return `Reddit answered with an error (${status}).`;
 };
 
+// "Looks like you've been doing that a lot. Take a break for 3 seconds before
+// trying again." Reddit writes the unit in the account's language. An unknown
+// unit is no known length, so it stops the run like any other error.
+const UNITS: Record<string, number> = {
+  second: 1000,
+  seconds: 1000,
+  saniye: 1000,
+  minute: 60_000,
+  minutes: 60_000,
+  dakika: 60_000,
+};
+const breakMs = (reason: string) => {
+  const [, amount, unit] =
+    /doing that a lot.*?(\d+)\s*(\p{L}+)/iu.exec(reason) ?? [];
+  const length = unit && UNITS[unit.toLowerCase()];
+  return length ? Number(amount) * length : null;
+};
+
 /** Reddit can answer 200 and still refuse, so only a clear yes counts. */
 const confirmed = (operation: string, text: string) => {
   let answer: {
@@ -47,6 +67,12 @@ const confirmed = (operation: string, text: string) => {
     .flat()
     .map((error) => (error as { message?: unknown } | null)?.message)
     .find((message) => typeof message === "string");
+  const wait = reason ? breakMs(reason) : null;
+  if (wait !== null)
+    throw new SlowDown(
+      "Reddit asked for a short break. Vanish goes on after it.",
+      wait,
+    );
   throw new Error(
     reason
       ? `Reddit did not accept ${operation}: ${reason}`

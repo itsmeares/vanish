@@ -14,7 +14,7 @@ import {
 
 import { DEFAULT_RULE, type Item } from "../shared/rule";
 import { openDb, type Db } from "./db";
-import { createRunner, type Action } from "./runner";
+import { createRunner, SlowDown, type Action } from "./runner";
 
 const item = (id: string, overrides: Partial<Item> = {}): Item => ({
   id,
@@ -69,6 +69,43 @@ const setup = (remove: (item: Item, action: Action) => Promise<void>) =>
   });
 
 describe("runner", () => {
+  it("takes a break when the site asks, then goes on with the same item", async () => {
+    const asked: string[] = [];
+    const runner = setup(async (target) => {
+      asked.push(target.id);
+      if (asked.length === 2) throw new SlowDown("a break", 1);
+    });
+    const runId = runner.start(
+      accountId,
+      "comments",
+      DEFAULT_RULE,
+      "delete",
+      Date.now(),
+    );
+    await vi.waitFor(() => expect(db.run(runId)?.status).toBe("done"));
+    expect(asked).toHaveLength(4);
+    expect(asked[2]).toBe(asked[1]);
+    expect(db.run(runId)).toMatchObject({ done: 3, failed: 0, error: null });
+  });
+
+  it("pauses when breaks do not help", async () => {
+    let asked = 0;
+    const runner = setup(async () => {
+      asked++;
+      throw new SlowDown("a break", 1);
+    });
+    const runId = runner.start(
+      accountId,
+      "comments",
+      DEFAULT_RULE,
+      "delete",
+      Date.now(),
+    );
+    await vi.waitFor(() => expect(db.run(runId)?.status).toBe("paused"));
+    expect(asked).toBe(4);
+    expect(db.items(accountId, "comments")).toHaveLength(3);
+  });
+
   it("only deletes a post that has no text", async () => {
     db.saveItems(
       accountId,

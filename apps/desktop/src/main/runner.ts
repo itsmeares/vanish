@@ -14,6 +14,19 @@ import type { Db } from "./db";
 /** What to do to one item: write new text over it, remove it, or both. */
 export type Action = { overwrite: string | null; remove: boolean };
 
+/** The site asked for a break of a known length and did nothing to the item. */
+export class SlowDown extends Error {
+  constructor(
+    message: string,
+    readonly waitMs: number,
+  ) {
+    super(message);
+  }
+}
+
+// The same item refused this often means the break did not help.
+const MAX_BREAKS = 3;
+
 /** The platform code that talks to the site for one signed-in account. */
 export type Remover = { remove: (item: Item, action: Action) => Promise<void> };
 
@@ -68,6 +81,8 @@ export const createRunner = ({
   const loop = async (runId: number) => {
     if (looping.has(runId)) return;
     looping.add(runId);
+    let breaks = 0;
+    let pace = pauseMs;
     try {
       for (;;) {
         const run = db.run(runId);
@@ -100,6 +115,19 @@ export const createRunner = ({
         try {
           await site.remove(item, action);
         } catch (error) {
+          if (error instanceof SlowDown && breaks < MAX_BREAKS) {
+            breaks++;
+            // Going on at the same speed would only meet the limit again.
+            pace += pauseMs;
+            if (db.run(runId)?.status === "running")
+              db.setRunStatus(runId, "running", error.message);
+            onChange(run);
+            await sleep(error.waitMs + pace);
+            if (db.run(runId)?.status === "running")
+              db.setRunStatus(runId, "running");
+            onChange(run);
+            continue;
+          }
           // Stop on anything unexpected. Resuming retries the item, which is
           // safe: deleting, unvoting or unsaving twice changes nothing.
           const message =
@@ -117,7 +145,8 @@ export const createRunner = ({
           db.setBody(run.accountId, run.kind, itemId, action.overwrite);
         db.finishItem(runId, itemId, null);
         onChange(run);
-        await sleep(pauseMs);
+        breaks = 0;
+        await sleep(pace);
       }
     } finally {
       looping.delete(runId);

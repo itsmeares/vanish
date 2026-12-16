@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
 import type { Item } from "../../shared/rule";
 import type { Action } from "../runner";
 import type { Connection } from "./connection";
@@ -42,6 +44,7 @@ export const remove = async (
   { change, editPost }: Connection,
   item: Item,
   action: Action,
+  pauseMs: number,
 ) => {
   const isComment = item.id.startsWith("t1_");
   const target = isComment ? { commentId: item.id } : { postId: item.id };
@@ -53,12 +56,15 @@ export const remove = async (
           ...target,
           content: { richText: richText(action.overwrite) },
         });
+        // Without this wait Reddit asks for a break after two comments.
+        if (action.remove) await sleep(pauseMs);
       }
       if (action.remove) await change("DeleteComment", target);
       return;
     case "posts":
       if (action.overwrite !== null) {
         await editPost(item.id, richText(action.overwrite));
+        if (action.remove) await sleep(pauseMs);
       }
       if (action.remove) await change("DeletePost", target);
       return;

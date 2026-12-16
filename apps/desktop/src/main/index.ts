@@ -29,7 +29,7 @@ import { readExport as readRedditExport } from "./reddit/export";
 import { scan as scanReddit } from "./reddit/lists";
 import { remove as removeFromReddit } from "./reddit/remove";
 import { createRecorder } from "./recorder";
-import { createRunner, matching, type Action } from "./runner";
+import { createRunner, matching, SlowDown, type Action } from "./runner";
 import { startUpdates } from "./updates";
 import {
   closeWorker,
@@ -50,7 +50,12 @@ if (!app.requestSingleInstanceLock()) app.quit();
 type Site = {
   connect: typeof connectPage;
   scan: typeof scanReddit;
-  remove: (connection: Connection, item: Item, action: Action) => Promise<void>;
+  remove: (
+    connection: Connection,
+    item: Item,
+    action: Action,
+    pauseMs: number,
+  ) => Promise<void>;
   readExport: (zip: Uint8Array) => { account: string | null; items: Item[] };
 };
 const SITES: Record<PlatformId, Site> = {
@@ -140,7 +145,7 @@ void app.whenReady().then(() => {
     return connection;
   };
 
-  /** Runs work on the account's hidden page. Any error closes it, so the next try starts fresh. */
+  /** Runs work on the account's hidden page. Any error but a break closes it, so the next try starts fresh. */
   const withConnection = async <T>(
     accountId: number,
     work: (connection: Connection) => Promise<T>,
@@ -148,15 +153,18 @@ void app.whenReady().then(() => {
     clearTimeout(idle.get(accountId));
     const connecting = connections.get(accountId) ?? connect(accountId);
     connections.set(accountId, connecting);
-    try {
-      const result = await work(await connecting);
+    const keepOpen = () =>
       idle.set(
         accountId,
         setTimeout(() => disconnect(accountId), IDLE_MS),
       );
+    try {
+      const result = await work(await connecting);
+      keepOpen();
       return result;
     } catch (error) {
-      disconnect(accountId);
+      if (error instanceof SlowDown) keepOpen();
+      else disconnect(accountId);
       throw error;
     }
   };
@@ -173,6 +181,7 @@ void app.whenReady().then(() => {
                   connection,
                   item,
                   action,
+                  PAUSE_MS,
                 ),
               ),
           },
