@@ -9,7 +9,7 @@ describe("replacementText", () => {
     expect(words.split(" ").length).toBeGreaterThanOrEqual(3);
     expect(words.split(" ").length).toBeLessThanOrEqual(6);
     expect(signature).toBe(
-      "This was removed with Vanish (itsmeares/vanish on GitHub)",
+      "This was removed with Vanish, a free and open source app. GitHub: itsmeares/vanish",
     );
   });
 

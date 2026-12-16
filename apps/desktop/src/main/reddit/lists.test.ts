@@ -110,6 +110,19 @@ describe("Reddit lists", () => {
     ).toEqual(["t3_1", "t3_2", "t3_3"]);
   });
 
+  it("accepts a list Reddit says is empty", async () => {
+    expect(
+      await collect(
+        {
+          "/user/sunny_meadow/submitted/": profile(
+            '<div id="empty-feed-content"></div>',
+          ),
+        },
+        "posts",
+      ),
+    ).toEqual([]);
+  });
+
   it("stops when a list is cut short, repeats, or is not the person's own", async () => {
     const list = "/user/sunny_meadow/hidden/";
     const next = "/svc/shreddit/profiles/profile_hidden-more-posts/new/";

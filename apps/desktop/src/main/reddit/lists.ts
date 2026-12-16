@@ -67,29 +67,32 @@ const toComment = (comment: HTMLElement, kind: Kind): Item => {
 /** Reads one page of a profile list: its items, and where the next page is. */
 export const readPage = (html: string, kind: Kind, user: string) => {
   const root = parse(html);
-  const items = root
-    .querySelectorAll("shreddit-post, shreddit-profile-comment")
-    .flatMap((element) => {
-      const isComment = element.rawTagName === "shreddit-profile-comment";
-      const author = isComment
-        ? element
-            .querySelector("shreddit-overflow-menu")
-            ?.getAttribute("author-name")
-        : element.getAttribute("author");
-      // Never put someone else's comment or post on a delete list.
-      if ((kind === "comments" || kind === "posts") && author !== user)
-        return [];
-      const item = isComment ? toComment(element, kind) : toPost(element, kind);
-      if (!/^t[13]_\w+$/.test(item.id))
-        throw new Error("Reddit's list has an item Vanish cannot read.");
-      return [item];
-    });
+  const elements = root.querySelectorAll(
+    "shreddit-post, shreddit-profile-comment",
+  );
+  const items = elements.flatMap((element) => {
+    const isComment = element.rawTagName === "shreddit-profile-comment";
+    const author = isComment
+      ? element
+          .querySelector("shreddit-overflow-menu")
+          ?.getAttribute("author-name")
+      : element.getAttribute("author");
+    // Never put someone else's comment or post on a delete list.
+    if ((kind === "comments" || kind === "posts") && author !== user) return [];
+    const item = isComment ? toComment(element, kind) : toPost(element, kind);
+    if (!/^t[13]_\w+$/.test(item.id))
+      throw new Error("Reddit's list has an item Vanish cannot read.");
+    return [item];
+  });
   const next = root
     .querySelector('faceplate-partial[slot="load-after"]')
     ?.getAttribute("src");
-  // Every page either links to the next one or says the list is over. Without
-  // either it was cut short, or Reddit changed and items would be missed.
-  if (!next && !root.querySelector("#end-of-feed-tracker"))
+  // Every page links to the next one, says the list is over, or says it is
+  // empty. Otherwise it was cut short, or Reddit changed and items would be missed.
+  const ended =
+    root.querySelector("#end-of-feed-tracker") ||
+    (elements.length === 0 && root.querySelector("#empty-feed-content"));
+  if (!next && !ended)
     throw new Error("Reddit's list stopped early, so some items are missing.");
   if (next && !next.startsWith("/svc/shreddit/profiles/"))
     throw new Error("Reddit's list continues somewhere Vanish does not know.");
