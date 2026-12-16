@@ -65,7 +65,7 @@ const useRunEndings = (state: AppState | null) => {
           run.status === "done"
             ? `Cleanup finished for ${run.accountName}`
             : `Cleanup stopped for ${run.accountName}`,
-          `${plural(run.done, names.one, names.many)} ${doneWord(platform, run.kind, run.mode)}.`,
+          `${plural(run.done, names.one, names.many)} ${doneWord(platform, run.kind, run.mode)}.${run.status === "done" && run.failed > 0 ? ` ${run.failed} left. ${run.error}` : ""}`,
         );
       }
     });

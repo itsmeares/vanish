@@ -14,7 +14,7 @@ import {
 
 import { DEFAULT_RULE, type Item } from "../shared/rule";
 import { openDb, type Db } from "./db";
-import { createRunner, Gone, SlowDown, type Action } from "./runner";
+import { createRunner, Skipped, SlowDown, type Action } from "./runner";
 
 const item = (id: string, overrides: Partial<Item> = {}): Item => ({
   id,
@@ -88,10 +88,10 @@ describe("runner", () => {
     expect(db.run(runId)).toMatchObject({ done: 3, failed: 0, error: null });
   });
 
-  it("notes an item that is already gone and goes on", async () => {
+  it("leaves an item the site will not change, keeps the reason and goes on", async () => {
     let asked = 0;
     const runner = setup(async () => {
-      if (++asked === 1) throw new Gone("already gone");
+      if (++asked === 1) throw new Skipped("an age check");
     });
     const runId = runner.start(
       accountId,
@@ -101,7 +101,11 @@ describe("runner", () => {
       Date.now(),
     );
     await vi.waitFor(() => expect(db.run(runId)?.status).toBe("done"));
-    expect(db.run(runId)).toMatchObject({ done: 2, failed: 1 });
+    expect(db.run(runId)).toMatchObject({
+      done: 2,
+      failed: 1,
+      error: "an age check",
+    });
   });
 
   it("pauses when breaks do not help", async () => {

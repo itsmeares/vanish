@@ -90,7 +90,8 @@ const RUN_SELECT = `
 SELECT runs.*,
   (SELECT count(*) FROM run_items WHERE run_id = runs.id) AS total,
   (SELECT count(*) FROM run_items WHERE run_id = runs.id AND state = 'done') AS done,
-  (SELECT count(*) FROM run_items WHERE run_id = runs.id AND state = 'failed') AS failed
+  (SELECT count(*) FROM run_items WHERE run_id = runs.id AND state = 'failed') AS failed,
+  (SELECT error FROM run_items WHERE run_id = runs.id AND state = 'failed' LIMIT 1) AS item_error
 FROM runs`;
 
 const toRun = (row: Row): Run => ({
@@ -102,7 +103,13 @@ const toRun = (row: Row): Run => ({
   total: Number(row.total),
   done: Number(row.done),
   failed: Number(row.failed),
-  error: row.error === null ? null : String(row.error),
+  // A skipped item does not stop a run, so its reason is on the item.
+  error:
+    row.error !== null
+      ? String(row.error)
+      : row.item_error !== null && row.status !== "paused"
+        ? String(row.item_error)
+        : null,
   createdAt: Number(row.created_at),
   finishedAt: row.finished_at === null ? null : Number(row.finished_at),
 });

@@ -24,7 +24,7 @@ export type Connection = {
   editPost: (id: string, richText: string) => Promise<void>;
 };
 
-/** Reddit said no and gave no reason. It answers this way for items that are already gone. */
+/** Reddit said no to one change. The item may be gone or behind an age check. */
 export class Refused extends Error {}
 
 const explain = (status: number) => {
@@ -76,7 +76,8 @@ const confirmed = (operation: string, text: string) => {
       "Reddit asked for a short break. Vanish goes on after it.",
       wait,
     );
-  if (reason) throw new Error(`Reddit did not accept ${operation}: ${reason}`);
+  if (reason)
+    throw new Refused(`Reddit did not accept ${operation}: ${reason}`);
   const message = `Reddit did not confirm ${operation}. Its answer: ${text.slice(0, 300)}`;
   throw result?.ok === false ? new Refused(message) : new Error(message);
 };

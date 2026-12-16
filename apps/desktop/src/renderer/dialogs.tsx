@@ -180,6 +180,11 @@ export const HistoryDialog = ({ open, onOpenChange }: Open) => {
                       {run.accountName}, {day(run.createdAt)}
                       {run.failed > 0 && `, ${run.failed} failed`}
                     </span>
+                    {run.status === "done" && run.error && (
+                      <span className="text-meta text-muted-foreground">
+                        {run.error}
+                      </span>
+                    )}
                   </span>
                   <Badge
                     variant={run.status === "done" ? "success" : "outline"}

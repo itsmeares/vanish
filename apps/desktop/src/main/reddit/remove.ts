@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parse } from "node-html-parser";
 
 import type { Item } from "../../shared/rule";
-import { Gone, type Action } from "../runner";
+import { Skipped, type Action } from "../runner";
 import { Refused, type Connection } from "./connection";
 
 type Node =
@@ -43,23 +43,28 @@ const richText = (text: string) =>
   });
 
 /**
- * Looks at the item's own page. True only if it shows the item as deleted, or
- * is about this comment and has no such comment, as after a moderator removed
- * it. Any other page, like an age check, proves nothing.
+ * Looks at the page of an item Reddit refused to change. An item is gone only
+ * if the page shows it as deleted, or is about this comment and has no such
+ * comment, as after a moderator removed it.
  */
-const isGone = async ({ read }: Connection, { id, url }: Item) => {
-  if (!url) return false;
+const look = async ({ read }: Connection, { id, url }: Item) => {
+  if (!url) return "unknown";
   const page = parse(await read(new URL(url).pathname, "page"));
-  if (id.startsWith("t3_"))
-    return (
-      page
-        .querySelector(`shreddit-post[id="${id}"]`)
-        ?.hasAttribute("is-author-deleted") ?? false
-    );
-  const comment = page.querySelector(`shreddit-comment[thingId="${id}"]`);
-  return comment
-    ? comment.hasAttribute("is-comment-deleted")
-    : page.querySelector(`shreddit-comment-tree[thingId="${id}"]`) !== null;
+  const isPost = id.startsWith("t3_");
+  const item = page.querySelector(
+    isPost ? `shreddit-post[id="${id}"]` : `shreddit-comment[thingId="${id}"]`,
+  );
+  if (item)
+    return item.hasAttribute(
+      isPost ? "is-author-deleted" : "is-comment-deleted",
+    )
+      ? "gone"
+      : "unknown";
+  if (page.querySelector(`shreddit-comment-tree[thingId="${id}"]`))
+    return "gone";
+  return page.querySelector('faceplate-partial[src*="/mature-access?"]')
+    ? "age check"
+    : "unknown";
 };
 
 export const remove = async (
@@ -69,14 +74,23 @@ export const remove = async (
   pauseMs: number,
 ) => {
   const { change, editPost } = connection;
+  // Only for the person's own words. A vote can outlive the post's author.
+  const own = item.kind === "comments" || item.kind === "posts";
   /** False if Reddit refused because the item is gone. */
   const worked = async (work: Promise<void>) => {
     try {
       await work;
       return true;
     } catch (error) {
-      if (error instanceof Refused && (await isGone(connection, item)))
-        return false;
+      if (!(error instanceof Refused)) throw error;
+      const found = await look(connection, item);
+      if (found === "gone" && own) return false;
+      if (found === "age check")
+        throw new Skipped(
+          action.overwrite !== null && action.remove
+            ? "Reddit wants to check your age before it lets you overwrite this. Delete only still works."
+            : "Reddit wants to check your age before it lets you change this.",
+        );
       throw error;
     }
   };
@@ -98,7 +112,7 @@ export const remove = async (
         );
         if (!action.remove) {
           if (!written)
-            throw new Gone(
+            throw new Skipped(
               "Already gone from Reddit, so nothing to overwrite.",
             );
           return;
@@ -111,10 +125,19 @@ export const remove = async (
       if (action.remove) await worked(change(`Delete${noun}`, target));
       return;
     case "votes":
-      return change(`Update${noun}VoteState`, { ...target, voteState: "NONE" });
+      await worked(
+        change(`Update${noun}VoteState`, { ...target, voteState: "NONE" }),
+      );
+      return;
     case "saved":
-      return change(`Update${noun}SaveState`, { ...target, saveState: "NONE" });
+      await worked(
+        change(`Update${noun}SaveState`, { ...target, saveState: "NONE" }),
+      );
+      return;
     case "hidden":
-      return change("UpdatePostHideState", { ...target, hideState: "NONE" });
+      await worked(
+        change("UpdatePostHideState", { ...target, hideState: "NONE" }),
+      );
+      return;
   }
 };

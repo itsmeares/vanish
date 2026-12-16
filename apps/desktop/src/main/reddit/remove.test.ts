@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import type { Item } from "../../shared/rule";
-import type { Action } from "../runner";
+import { Skipped, type Action } from "../runner";
 import { createConnection, type Response } from "./connection";
 import { remove } from "./remove";
 
@@ -199,7 +199,12 @@ describe("Reddit removal", () => {
 
     for (const [kind, id, page] of [
       ["comments", "t1_a", `${tree}<shreddit-comment thingId="t1_a">`],
-      ["comments", "t1_a", "<mature-access>"],
+      ["comments", "t1_a", "<main>"],
+      [
+        "comments",
+        "t1_a",
+        `${tree}<shreddit-comment thingId="t1_a" is-author-deleted>`,
+      ],
       ["posts", "t3_a", '<shreddit-post id="t3_a">'],
     ] as const)
       await expect(
@@ -215,6 +220,39 @@ describe("Reddit removal", () => {
         tree,
       ),
     ).rejects.toThrow("Already gone");
+  });
+
+  it("leaves an item behind an age check and says why", async () => {
+    const denied = (operation: string): Response => ({
+      status: 200,
+      text: JSON.stringify({
+        data: {
+          [operation[0].toLowerCase() + operation.slice(1)]: {
+            ok: false,
+            errors: [{ message: "Permission denied" }],
+          },
+        },
+        errors: [],
+      }),
+    });
+    const gate =
+      '<faceplate-partial src="/svc/shreddit/partial/x/mature-access?data=1">';
+    await expect(
+      run("votes", "t3_a", DELETE, denied, gate),
+    ).rejects.toBeInstanceOf(Skipped);
+    const both = { overwrite: "x", remove: true };
+    await expect(run("comments", "t1_a", both, denied, gate)).rejects.toThrow(
+      "Delete only still works",
+    );
+    await expect(
+      run(
+        "votes",
+        "t3_a",
+        DELETE,
+        denied,
+        '<shreddit-post id="t3_a" is-author-deleted>',
+      ),
+    ).rejects.toThrow("Permission denied");
   });
 
   it("reads how long a break Reddit asks for", async () => {
