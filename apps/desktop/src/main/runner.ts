@@ -24,6 +24,9 @@ export class SlowDown extends Error {
   }
 }
 
+/** The item is already gone from the site, so the action had nothing to work on. */
+export class Gone extends Error {}
+
 // The same item refused this often means the break did not help.
 const MAX_BREAKS = 3;
 
@@ -126,6 +129,12 @@ export const createRunner = ({
             if (db.run(runId)?.status === "running")
               db.setRunStatus(runId, "running");
             onChange(run);
+            continue;
+          }
+          if (error instanceof Gone) {
+            db.finishItem(runId, itemId, error.message);
+            onChange(run);
+            await sleep(pace);
             continue;
           }
           // Stop on anything unexpected. Resuming retries the item, which is

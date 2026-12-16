@@ -26,13 +26,15 @@ const run = async (
   id: string,
   action = DELETE,
   answer: (operation: string) => Response = ok,
+  page = "",
 ) => {
   const sent: { operation: string; input: Record<string, unknown> }[] = [];
   const connection = await createConnection({
     release: "1",
     csrfToken: async () => "token",
     send: async ({ path, method, body }) => {
-      if (method === "GET") return { status: 200, text: CHAT };
+      if (method === "GET")
+        return { status: 200, text: path.startsWith("/r/") ? page : CHAT };
       if (path.startsWith("/svc/shreddit/edit-post/")) {
         const form = Object.fromEntries(new URLSearchParams(body));
         sent.push({ operation: path, input: form });
@@ -50,7 +52,7 @@ const run = async (
     community: "test",
     title: "",
     body: "",
-    url: "",
+    url: "https://www.reddit.com/r/test/comments/a/",
     score: null,
     createdAt: null,
     isText: null,
@@ -155,6 +157,64 @@ describe("Reddit removal", () => {
       }),
     ).rejects.toThrow("Too old");
     expect(asked).toEqual(["UpdateComment"]);
+  });
+
+  it("goes on only if the page shows a refused item is gone", async () => {
+    const refuse =
+      (...refused: string[]) =>
+      (operation: string): Response =>
+        refused.includes(operation)
+          ? {
+              status: 200,
+              text: JSON.stringify({
+                data: {
+                  [operation[0].toLowerCase() + operation.slice(1)]: {
+                    ok: false,
+                    errors: null,
+                  },
+                },
+                errors: [],
+              }),
+            }
+          : ok(operation);
+    const both = { overwrite: "x", remove: true };
+    const tree =
+      '<shreddit-comment-tree thingId="t1_a"></shreddit-comment-tree>';
+    const asked = async (...args: Parameters<typeof run>) =>
+      (await run(...args)).map(({ operation }) => operation);
+
+    // Removed by a moderator: no new text, but deleting works.
+    expect(
+      await asked("comments", "t1_a", both, refuse("UpdateComment"), tree),
+    ).toEqual(["UpdateComment", "DeleteComment"]);
+    for (const [kind, id, page] of [
+      [
+        "comments",
+        "t1_a",
+        `${tree}<shreddit-comment thingId="t1_a" is-comment-deleted>`,
+      ],
+      ["posts", "t3_a", '<shreddit-post id="t3_a" is-author-deleted>'],
+    ] as const)
+      await run(kind, id, DELETE, refuse("DeleteComment", "DeletePost"), page);
+
+    for (const [kind, id, page] of [
+      ["comments", "t1_a", `${tree}<shreddit-comment thingId="t1_a">`],
+      ["comments", "t1_a", "<mature-access>"],
+      ["posts", "t3_a", '<shreddit-post id="t3_a">'],
+    ] as const)
+      await expect(
+        run(kind, id, DELETE, refuse("DeleteComment", "DeletePost"), page),
+      ).rejects.toThrow("did not confirm");
+
+    await expect(
+      run(
+        "comments",
+        "t1_a",
+        { overwrite: "x", remove: false },
+        refuse("UpdateComment"),
+        tree,
+      ),
+    ).rejects.toThrow("Already gone");
   });
 
   it("reads how long a break Reddit asks for", async () => {

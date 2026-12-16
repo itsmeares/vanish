@@ -1,8 +1,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { parse } from "node-html-parser";
+
 import type { Item } from "../../shared/rule";
-import type { Action } from "../runner";
-import type { Connection } from "./connection";
+import { Gone, type Action } from "../runner";
+import { Refused, type Connection } from "./connection";
 
 type Node =
   | { e: "text"; t: string }
@@ -40,33 +42,73 @@ const richText = (text: string) =>
       })),
   });
 
+/**
+ * Looks at the item's own page. True only if it shows the item as deleted, or
+ * is about this comment and has no such comment, as after a moderator removed
+ * it. Any other page, like an age check, proves nothing.
+ */
+const isGone = async ({ read }: Connection, { id, url }: Item) => {
+  if (!url) return false;
+  const page = parse(await read(new URL(url).pathname, "page"));
+  if (id.startsWith("t3_"))
+    return (
+      page
+        .querySelector(`shreddit-post[id="${id}"]`)
+        ?.hasAttribute("is-author-deleted") ?? false
+    );
+  const comment = page.querySelector(`shreddit-comment[thingId="${id}"]`);
+  return comment
+    ? comment.hasAttribute("is-comment-deleted")
+    : page.querySelector(`shreddit-comment-tree[thingId="${id}"]`) !== null;
+};
+
 export const remove = async (
-  { change, editPost }: Connection,
+  connection: Connection,
   item: Item,
   action: Action,
   pauseMs: number,
 ) => {
+  const { change, editPost } = connection;
+  /** False if Reddit refused because the item is gone. */
+  const worked = async (work: Promise<void>) => {
+    try {
+      await work;
+      return true;
+    } catch (error) {
+      if (error instanceof Refused && (await isGone(connection, item)))
+        return false;
+      throw error;
+    }
+  };
   const isComment = item.id.startsWith("t1_");
   const target = isComment ? { commentId: item.id } : { postId: item.id };
   const noun = isComment ? "Comment" : "Post";
   switch (item.kind) {
     case "comments":
-      if (action.overwrite !== null) {
-        await change("UpdateComment", {
-          ...target,
-          content: { richText: richText(action.overwrite) },
-        });
-        // Without this wait Reddit asks for a break after two comments.
-        if (action.remove) await sleep(pauseMs);
-      }
-      if (action.remove) await change("DeleteComment", target);
-      return;
     case "posts":
       if (action.overwrite !== null) {
-        await editPost(item.id, richText(action.overwrite));
-        if (action.remove) await sleep(pauseMs);
+        const text = richText(action.overwrite);
+        const written = await worked(
+          isComment
+            ? change("UpdateComment", {
+                ...target,
+                content: { richText: text },
+              })
+            : editPost(item.id, text),
+        );
+        if (!action.remove) {
+          if (!written)
+            throw new Gone(
+              "Already gone from Reddit, so nothing to overwrite.",
+            );
+          return;
+        }
+        // Without this wait Reddit asks for a break after two comments.
+        await sleep(pauseMs);
       }
-      if (action.remove) await change("DeletePost", target);
+      // A comment a moderator removed cannot be overwritten, but it can still
+      // be deleted, so gone items are asked for too.
+      if (action.remove) await worked(change(`Delete${noun}`, target));
       return;
     case "votes":
       return change(`Update${noun}VoteState`, { ...target, voteState: "NONE" });

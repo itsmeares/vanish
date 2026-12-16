@@ -24,6 +24,9 @@ export type Connection = {
   editPost: (id: string, richText: string) => Promise<void>;
 };
 
+/** Reddit said no and gave no reason. It answers this way for items that are already gone. */
+export class Refused extends Error {}
+
 const explain = (status: number) => {
   if (status === 429)
     return "Reddit asked to slow down. Wait a few minutes before you go on.";
@@ -73,11 +76,9 @@ const confirmed = (operation: string, text: string) => {
       "Reddit asked for a short break. Vanish goes on after it.",
       wait,
     );
-  throw new Error(
-    reason
-      ? `Reddit did not accept ${operation}: ${reason}`
-      : `Reddit did not confirm ${operation}. Its answer: ${text.slice(0, 300)}`,
-  );
+  if (reason) throw new Error(`Reddit did not accept ${operation}: ${reason}`);
+  const message = `Reddit did not confirm ${operation}. Its answer: ${text.slice(0, 300)}`;
+  throw result?.ok === false ? new Refused(message) : new Error(message);
 };
 
 export const createConnection = async ({
@@ -139,7 +140,7 @@ export const createConnection = async ({
       });
       if (status !== 200) throw new Error(explain(status));
       if (!text.includes('data-edit-post-result="success"'))
-        throw new Error("Reddit did not confirm the new text of a post.");
+        throw new Refused("Reddit did not confirm the new text of a post.");
     },
     change: async (operation, input) => {
       const csrf_token = await token();
