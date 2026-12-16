@@ -171,12 +171,17 @@ export const seedDemo = (db: Db) => {
   db.saveItems(
     main,
     counts.flatMap(([kind, count]) => makeItems(kind, count, random, now)),
+    "site",
   );
   const second = db.addAccount("reddit", "u/late_night_owl");
-  db.saveItems(second, [
-    ...makeItems("comments", 148, random, now),
-    ...makeItems("posts", 9, random, now),
-  ]);
+  db.saveItems(
+    second,
+    [
+      ...makeItems("comments", 148, random, now),
+      ...makeItems("posts", 9, random, now),
+    ],
+    "site",
+  );
 };
 
 /** Pretends to remove items: a short wait, then success. */

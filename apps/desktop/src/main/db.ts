@@ -192,10 +192,14 @@ export const openDb = (file: string) => {
     removeAccount: (accountId: number) =>
       db.prepare("DELETE FROM accounts WHERE id = ?").run(accountId),
 
-    /** Saves what a scan or an export found. Returns how many were new or updated. */
-    saveItems: (accountId: number, items: Item[]) =>
+    /**
+     * Saves what was found. Returns how many were new or updated. The site shows
+     * what is there now; an export is older, so it cannot bring back removed items.
+     */
+    saveItems: (accountId: number, items: Item[], source: "site" | "export") =>
       transaction(() => {
-        const removed = removedIds(accountId);
+        const removed =
+          source === "export" ? removedIds(accountId) : new Set<string>();
         const kept = items.filter(
           (item) => !removed.has(`${item.kind}:${item.id}`),
         );

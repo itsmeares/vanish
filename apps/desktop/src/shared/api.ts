@@ -12,8 +12,6 @@ export type Account = {
   name: string;
   scannedAt: number | null;
   counts: Record<Kind, number>;
-  /** False until the platform's scanner exists. */
-  canScan: boolean;
 };
 
 export type RunStatus = "running" | "paused" | "stopped" | "done";
@@ -39,6 +37,7 @@ export type AppState = {
   accounts: Account[];
   /** Runs that are running or paused. */
   runs: Run[];
+  scanning: { accountId: number; kind: Kind; found: number } | null;
   recording: { accountId: number; count: number } | null;
   update: Update | null;
   demo: boolean;
@@ -94,7 +93,8 @@ type Results = {
   addAccount: number;
   removeAccount: void;
   openBrowser: void;
-  scan: void;
+  /** How many items the scan found. */
+  scan: number;
   /** Null when the person closed the file picker. */
   readExport: { found: number; added: number } | null;
   startRun: number;

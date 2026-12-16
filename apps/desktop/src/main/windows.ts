@@ -165,10 +165,48 @@ export const openAccountBrowser = async (
   void window.loadURL(url).catch(() => {});
 };
 
+const workers = new Map<number, BrowserWindow>();
+
+/**
+ * A page of the site that nobody sees, signed in as one account. Scans and
+ * cleanups send their requests from it, so the visible window stays free.
+ */
+export const openWorker = async (accountId: number, url: string) => {
+  closeWorker(accountId);
+  const browsing = accountSession(accountId);
+  const window = new BrowserWindow({
+    show: false,
+    width: 1180,
+    height: 860,
+    webPreferences: {
+      session: browsing,
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+    },
+  });
+  workers.set(accountId, window);
+  window.webContents.setAudioMuted(true);
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // A page asking "leave this site?" must not keep the app from quitting.
+  window.webContents.on("will-prevent-unload", (event) =>
+    event.preventDefault(),
+  );
+  await window.loadURL(url);
+  return { contents: window.webContents, session: browsing };
+};
+
+export const closeWorker = (accountId: number) => {
+  workers.get(accountId)?.destroy();
+  workers.delete(accountId);
+};
+
 /** Signs the account out everywhere on this computer and forgets its browsing data. */
 export const forgetAccountSession = async (accountId: number) => {
   browsers.get(accountId)?.destroy();
   browsers.delete(accountId);
+  closeWorker(accountId);
   const browsing = accountSession(accountId);
   await browsing.clearStorageData();
   await browsing.clearCache();

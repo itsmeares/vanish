@@ -1,0 +1,165 @@
+import type { Session, WebContents } from "electron";
+
+export const ORIGIN = "https://www.reddit.com";
+const TIMEOUT_MS = 60_000;
+
+export type Request = {
+  path: string;
+  method: "GET" | "POST";
+  headers: Record<string, string>;
+  body?: string;
+};
+export type Response = { status: number; text: string };
+
+/** One signed-in Reddit page that requests are sent from. */
+export type Connection = {
+  user: string;
+  /** Reads a page or a part of one. */
+  read: (path: string, part: "page" | "partial") => Promise<string>;
+  /** Makes one change and returns only once Reddit confirmed it. */
+  change: (operation: string, input: Record<string, unknown>) => Promise<void>;
+};
+
+const explain = (status: number) => {
+  if (status === 429)
+    return "Reddit asked to slow down. Wait a few minutes before you go on.";
+  if (status === 401 || status === 403)
+    return `Reddit refused the request (${status}). Open Reddit and check that you are still signed in.`;
+  return `Reddit answered with an error (${status}).`;
+};
+
+/** Reddit can answer 200 and still refuse, so only a clear yes counts. */
+const confirmed = (operation: string, text: string) => {
+  let answer: {
+    data?: Record<string, { ok?: boolean; errors?: unknown } | null> | null;
+    errors?: unknown[];
+  };
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    throw new Error(`Reddit's answer to ${operation} was not readable.`);
+  }
+  const result = answer.data?.[operation[0].toLowerCase() + operation.slice(1)];
+  if (result?.ok === true && !result.errors && !answer.errors?.length) return;
+  const reason = [result?.errors, answer.errors]
+    .flat()
+    .map((error) => (error as { message?: unknown } | null)?.message)
+    .find((message) => typeof message === "string");
+  throw new Error(
+    reason
+      ? `Reddit did not accept ${operation}: ${reason}`
+      : `Reddit did not confirm ${operation}.`,
+  );
+};
+
+export const createConnection = async ({
+  send,
+  csrfToken,
+  release,
+}: {
+  send: (request: Request) => Promise<Response>;
+  csrfToken: () => Promise<string | undefined>;
+  release: string;
+}): Promise<Connection> => {
+  const read: Connection["read"] = async (path, part) => {
+    const { status, text } = await send({
+      path,
+      method: "GET",
+      headers:
+        part === "page"
+          ? { accept: "text/vnd.reddit.hybrid+html, text/html;q=0.9" }
+          : {
+              accept: "text/vnd.reddit.partial+html, text/html;q=0.9",
+              "content-type": "application/x-www-form-urlencoded",
+              "x-reddit-client-version": release,
+            },
+    });
+    if (status !== 200) throw new Error(explain(status));
+    return text;
+  };
+
+  const chat = await read("/svc/shreddit/reddit-chat", "partial");
+  const user = /<rs-current-user\b[^>]*\sdisplay-name="([\w-]+)"/.exec(
+    chat,
+  )?.[1];
+  if (!user) throw new Error("Reddit did not say which account is signed in.");
+
+  return {
+    user,
+    read,
+    change: async (operation, input) => {
+      const csrf_token = await csrfToken();
+      if (!csrf_token)
+        throw new Error("Reddit's sign-in is incomplete. Open Reddit again.");
+      const { status, text } = await send({
+        path: "/svc/shreddit/graphql",
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ operation, variables: { input }, csrf_token }),
+      });
+      if (status !== 200) throw new Error(explain(status));
+      confirmed(operation, text);
+    },
+  };
+};
+
+// Away from the page's own scripts, which could replace `fetch`.
+const WORLD = 1001;
+
+/** Connects through a loaded Reddit page, so requests leave as the site's own do. */
+export const connectPage = async (contents: WebContents, session: Session) => {
+  const run = async <T>(code: string): Promise<T> => {
+    let timer: NodeJS.Timeout | undefined;
+    let onDestroyed = () => {};
+    try {
+      return await Promise.race([
+        contents.executeJavaScriptInIsolatedWorld(WORLD, [
+          { code },
+        ]) as Promise<T>,
+        // A page that closes or moves on never answers.
+        new Promise<never>((_resolve, reject) => {
+          onDestroyed = () => reject(new Error("Reddit's page was closed."));
+          contents.once("destroyed", onDestroyed);
+          timer = setTimeout(
+            () => reject(new Error("Reddit did not answer in time.")),
+            TIMEOUT_MS,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      contents.off("destroyed", onDestroyed);
+    }
+  };
+
+  const page = await run<{ signedIn: boolean; release: string | null } | null>(
+    `(() => {
+      const app = document.querySelector("shreddit-app");
+      return app && {
+        signedIn: app.getAttribute("user-logged-in") === "true",
+        release: app.getAttribute("release"),
+      };
+    })()`,
+  );
+  if (!page?.release)
+    throw new Error(
+      "Reddit showed a page Vanish does not know. Open Reddit and see if it asks for something.",
+    );
+  if (!page.signedIn)
+    throw new Error("You are signed out of Reddit. Open Reddit and sign in.");
+
+  return createConnection({
+    release: page.release,
+    csrfToken: async () =>
+      (await session.cookies.get({ url: ORIGIN, name: "csrf_token" }))[0]
+        ?.value,
+    send: ({ path, ...init }) =>
+      run<Response>(
+        `fetch(${JSON.stringify(ORIGIN + path)}, ${JSON.stringify(init)})
+          .then(async (response) => ({ status: response.status, text: await response.text() }))`,
+      ),
+  });
+};

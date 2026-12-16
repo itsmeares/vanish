@@ -1,0 +1,133 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import type { Item } from "../../shared/rule";
+import type { Action } from "../runner";
+import { createConnection, type Response } from "./connection";
+import { remove } from "./remove";
+
+const CHAT = '<rs-current-user id="t2_me" display-name="sunny_meadow">';
+const DELETE: Action = { overwrite: null, remove: true };
+
+const ok = (operation: string): Response => ({
+  status: 200,
+  text: JSON.stringify({
+    data: {
+      [operation[0].toLowerCase() + operation.slice(1)]: {
+        ok: true,
+        errors: null,
+      },
+    },
+    errors: [],
+  }),
+});
+
+const run = async (
+  kind: Item["kind"],
+  id: string,
+  action = DELETE,
+  answer: (operation: string) => Response = ok,
+) => {
+  const sent: { operation: string; input: Record<string, unknown> }[] = [];
+  const connection = await createConnection({
+    release: "1",
+    csrfToken: async () => "token",
+    send: async ({ method, body }) => {
+      if (method === "GET") return { status: 200, text: CHAT };
+      const { operation, variables, csrf_token } = JSON.parse(body ?? "");
+      expect(csrf_token).toBe("token");
+      sent.push({ operation, input: variables.input });
+      return answer(operation);
+    },
+  });
+  const item: Item = {
+    id,
+    kind,
+    community: "test",
+    title: "",
+    body: "",
+    url: "",
+    score: null,
+    createdAt: null,
+  };
+  await remove(connection, item, action, 0);
+  return sent;
+};
+
+describe("Reddit removal", () => {
+  it("sends the request each kind of item needs", async () => {
+    expect(await run("posts", "t3_a")).toEqual([
+      { operation: "DeletePost", input: { postId: "t3_a" } },
+    ]);
+    expect(await run("votes", "t1_a")).toEqual([
+      {
+        operation: "UpdateCommentVoteState",
+        input: { commentId: "t1_a", voteState: "NONE" },
+      },
+    ]);
+    expect(await run("saved", "t3_a")).toEqual([
+      {
+        operation: "UpdatePostSaveState",
+        input: { postId: "t3_a", saveState: "NONE" },
+      },
+    ]);
+    expect(await run("hidden", "t3_a")).toEqual([
+      {
+        operation: "UpdatePostHideState",
+        input: { postId: "t3_a", hideState: "NONE" },
+      },
+    ]);
+  });
+
+  it("overwrites a comment before it deletes it", async () => {
+    const [edit, gone] = await run("comments", "t1_a", {
+      overwrite: "amber oak\n\nRemoved with [Vanish](https://example.com)",
+      remove: true,
+    });
+    expect(edit.operation).toBe("UpdateComment");
+    expect(
+      JSON.parse((edit.input.content as { richText: string }).richText),
+    ).toEqual({
+      document: [
+        {
+          e: "par",
+          c: [
+            {
+              e: "text",
+              t: "amber oak Removed with Vanish https://example.com",
+            },
+          ],
+        },
+      ],
+    });
+    expect(gone).toEqual({
+      operation: "DeleteComment",
+      input: { commentId: "t1_a" },
+    });
+  });
+
+  it("does not delete a comment whose overwrite was refused", async () => {
+    const asked: string[] = [];
+    await expect(
+      run("comments", "t1_a", { overwrite: "x", remove: true }, (operation) => {
+        asked.push(operation);
+        return {
+          status: 200,
+          text: '{"data":{"updateComment":{"ok":false,"errors":[{"message":"Too old"}]}},"errors":[]}',
+        };
+      }),
+    ).rejects.toThrow("Too old");
+    expect(asked).toEqual(["UpdateComment"]);
+  });
+
+  it("stops on a rate limit, an unreadable answer and an unclear one", async () => {
+    const answers: [Response, string][] = [
+      [{ status: 429, text: "" }, "slow down"],
+      [{ status: 200, text: "<html>" }, "not readable"],
+      [{ status: 200, text: '{"data":null,"errors":[]}' }, "did not confirm"],
+    ];
+    for (const [answer, message] of answers)
+      await expect(run("posts", "t3_a", DELETE, () => answer)).rejects.toThrow(
+        message,
+      );
+  });
+});

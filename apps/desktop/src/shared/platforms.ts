@@ -95,7 +95,7 @@ export const PLATFORMS = { reddit: REDDIT } as const;
 export type PlatformId = keyof typeof PLATFORMS;
 
 /** Kinds with text Vanish can overwrite before deleting. */
-export const hasText = (kind: Kind) => kind === "comments" || kind === "posts";
+export const hasText = (kind: Kind) => kind === "comments";
 
 const parse = (url: string) => {
   try {

@@ -44,7 +44,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-import type { Account, Mode, Run, Settings } from "../shared/api";
+import type { Account, AppState, Mode, Run, Settings } from "../shared/api";
 import { hasText, type Kind, type Platform } from "../shared/platforms";
 import { judge, type Rule } from "../shared/rule";
 import { useItems, vanish } from "./bridge";
@@ -126,9 +126,7 @@ const RunBar = ({ platform, run }: { platform: Platform; run: Run }) => {
       </div>
       <Progress value={run.total === 0 ? 0 : (finished / run.total) * 100} />
       {run.error && (
-        <p className="text-meta text-destructive-foreground">
-          Stopped on an error {platform.name} sent: {run.error}
-        </p>
+        <p className="text-meta text-destructive-foreground">{run.error}</p>
       )}
     </div>
   );
@@ -140,6 +138,8 @@ export const Cleanup = ({
   kind,
   rule,
   run,
+  scanning,
+  demo,
   settings,
   onKind,
   onRule,
@@ -151,6 +151,8 @@ export const Cleanup = ({
   kind: Kind;
   rule: Rule;
   run: Run | null;
+  scanning: AppState["scanning"];
+  demo: boolean;
   settings: Settings;
   onKind: (kind: Kind) => void;
   onRule: (rule: Rule) => void;
@@ -162,7 +164,9 @@ export const Cleanup = ({
   const [selected, setSelected] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
-  const locked = run !== null;
+  const scan = scanning?.accountId === account.id ? scanning : null;
+  const scanningHere = scan?.kind === kind;
+  const locked = run !== null || scan !== null;
   const names = platform.kinds[kind];
   const mode = hasText(kind) ? settings.mode : "delete";
 
@@ -252,6 +256,13 @@ export const Cleanup = ({
   };
 
   const total = account.counts[kind];
+  const startScan = () =>
+    void attempt(() => vanish.scan(account.id, kind)).then((found) => {
+      if (found !== undefined)
+        notify(
+          `Found ${plural(found, names.one, names.many)} on ${platform.name}.`,
+        );
+    });
 
   return (
     <>
@@ -259,6 +270,9 @@ export const Cleanup = ({
         <TopRow edge={current ? undefined : "right"} className="gap-3 px-8">
           <h1 className="text-headline font-semibold">{names.label}</h1>
           <span className="text-muted-foreground">{count(total)} found</span>
+          {scanningHere && total > 0 && (
+            <Spinner className="size-4 text-primary" />
+          )}
           <span className="flex-1" />
           <Tooltip>
             <TooltipTrigger
@@ -266,19 +280,17 @@ export const Cleanup = ({
                 <Button
                   variant="ghost-muted"
                   size="sm"
-                  disabled={!account.canScan || locked}
-                  onClick={() =>
-                    void attempt(() => vanish.scan(account.id, kind))
-                  }
+                  disabled={demo || scanning !== null || run !== null}
+                  onClick={startScan}
                 />
               }
             >
               <RefreshCwIcon />
-              Scan again
+              {scanningHere ? "Scanning" : "Scan"}
             </TooltipTrigger>
-            {!account.canScan && (
+            {demo && (
               <TooltipPopup>
-                Scanning {platform.name} arrives with {platform.name} support.
+                The demo does not connect to {platform.name}.
               </TooltipPopup>
             )}
           </Tooltip>
@@ -296,30 +308,38 @@ export const Cleanup = ({
           <div className="grid flex-1 place-items-center">
             <Spinner className="size-5 text-muted-foreground" />
           </div>
+        ) : total === 0 && scanningHere ? (
+          <div className="flex flex-1 items-center justify-center gap-3">
+            <Spinner className="size-5 text-primary" />
+            Looking for your {names.many} on {platform.name}
+          </div>
         ) : total === 0 ? (
           <Empty className="flex-1">
             <EmptyHeader>
               <EmptyTitle>No {names.many} found yet</EmptyTitle>
               <EmptyDescription>
-                {account.scannedAt
-                  ? `There are none in what Vanish has read so far.`
-                  : `Read your ${platform.name} data export to find all your ${names.many}, back to the first one.`}
+                A scan finds what {platform.name} still lists on your profile.
+                Your data export also has the older ones.
               </EmptyDescription>
             </EmptyHeader>
             <EmptyContent className="flex-row justify-center">
-              <Button onClick={onReadExport}>
+              <Button disabled={demo || locked} onClick={startScan}>
+                <RefreshCwIcon />
+                Scan {platform.name}
+              </Button>
+              <Button variant="outline" onClick={onReadExport}>
                 <FileArchiveIcon />
                 Read data export
               </Button>
               <Button
-                variant="outline"
+                variant="ghost-muted"
                 onClick={() =>
                   void attempt(() =>
                     vanish.openBrowser(account.id, platform.exportUrl),
                   )
                 }
               >
-                Ask {platform.name} for it
+                Ask {platform.name} for the export
               </Button>
             </EmptyContent>
           </Empty>
@@ -353,7 +373,7 @@ export const Cleanup = ({
                   </p>
                   <Button
                     variant="outline"
-                    disabled={goes === 0}
+                    disabled={goes === 0 || locked}
                     onClick={() => void backup()}
                   >
                     Save backup first
@@ -361,7 +381,7 @@ export const Cleanup = ({
                   <div className="flex">
                     <Button
                       className={hasText(kind) ? "rounded-e-none" : undefined}
-                      disabled={goes === 0}
+                      disabled={goes === 0 || locked}
                       onClick={() => setConfirming(true)}
                     >
                       {actionLabel(platform, kind, mode, goes)}

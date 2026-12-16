@@ -153,6 +153,8 @@ const Shell = ({ state }: { state: AppState }) => {
             kind={kind}
             rule={rules[key] ?? DEFAULT_RULE}
             run={run}
+            scanning={state.scanning}
+            demo={state.demo}
             settings={settings}
             onKind={setKind}
             onRule={(rule) => setRules((all) => ({ ...all, [key]: rule }))}

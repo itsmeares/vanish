@@ -29,6 +29,7 @@
     "electron-updater": "^6.8.11",
     "fflate": "^0.8.3",
     "lucide-react": "^1.77.0",
+    "node-html-parser": "^9.0.22",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "tailwindcss": "^4.3.5",

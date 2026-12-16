@@ -38,11 +38,11 @@ beforeEach(() => {
   file = path.join(dir, "vanish.db");
   db = openDb(file);
   accountId = db.addAccount("reddit", "u/test");
-  db.saveItems(accountId, [
-    item("a"),
-    item("b"),
-    item("c", { community: "buildapc" }),
-  ]);
+  db.saveItems(
+    accountId,
+    [item("a"), item("b"), item("c", { community: "buildapc" })],
+    "site",
+  );
 });
 
 afterEach(() => {
@@ -246,7 +246,11 @@ describe("database", () => {
   });
 
   it("keeps known points and dates when a source without them is saved", () => {
-    db.saveItems(accountId, [item("a", { score: null, createdAt: null })]);
+    db.saveItems(
+      accountId,
+      [item("a", { score: null, createdAt: null })],
+      "export",
+    );
     expect(db.item(accountId, "comments", "a")).toMatchObject({
       score: 1,
       createdAt: Date.UTC(2020, 0, 1),
@@ -263,7 +267,9 @@ describe("database", () => {
       Date.now(),
     );
     await vi.waitFor(() => expect(db.run(runId)?.status).toBe("done"));
-    expect(db.saveItems(accountId, [item("a"), item("c")])).toBe(1);
+    expect(db.saveItems(accountId, [item("a"), item("c")], "export")).toBe(1);
+    // The site itself still lists it, so it is really there.
+    expect(db.saveItems(accountId, [item("a")], "site")).toBe(1);
     expect(db.items(accountId, "comments").map((row) => row.id)).toEqual([
       "a",
       "b",
